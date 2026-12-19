@@ -1,132 +1,33 @@
-<p align="center"> 
-  <br/>
-  <a href="https://opensource.org/license/agpl-v3"><img src="https://img.shields.io/badge/License-AGPL_v3-blue.svg?color=3F51B5&style=for-the-badge&label=License&logoColor=000000&labelColor=ececec" alt="License: AGPLv3"></a>
-  <a href="https://discord.immich.app">
-    <img src="https://img.shields.io/discord/979116623879368755.svg?label=Discord&logo=Discord&style=for-the-badge&logoColor=000000&labelColor=ececec" alt="Discord"/>
-  </a>
-  <br/>
-  <br/>
-</p>
+# Immich (Nimi Strict Local-Only Adaptation)
 
-<p align="center">
-  <picture>
-    <img
-      src="design/immich-logo-stacked-light.svg"
-      alt="Immich Logo"
-      width="300"
-    />
-  </picture>
-</p>
-<h3 align="center">High performance self-hosted photo and video management solution</h3>
-<br/>
-<a href="https://immich.app">
-<img src="design/immich-screenshots.png" title="Main Screenshot">
-</a>
-<br/>
+Privacy-first, strictly `local_only` Nimi v2 adaptation of [Immich](https://github.com/immich-app/immich) (`managed-web` + `web` carriers, dev port `4533`, `app_id: io.github.nimiplatform.immich`).
 
-<p align="center">
-  <a href="readme_i18n/README_ca_ES.md">Català</a>
-  <a href="readme_i18n/README_es_ES.md">Español</a>
-  <a href="readme_i18n/README_fr_FR.md">Français</a>
-  <a href="readme_i18n/README_it_IT.md">Italiano</a>
-  <a href="readme_i18n/README_ja_JP.md">日本語</a>
-  <a href="readme_i18n/README_ko_KR.md">한국어</a>
-  <a href="readme_i18n/README_de_DE.md">Deutsch</a>
-  <a href="readme_i18n/README_nl_NL.md">Nederlands</a>
-  <a href="readme_i18n/README_tr_TR.md">Türkçe</a>
-  <a href="readme_i18n/README_zh_CN.md">简体中文</a>
-  <a href="readme_i18n/README_zh_TW.md">正體中文</a>
-  <a href="readme_i18n/README_uk_UA.md">Українська</a>
-  <a href="readme_i18n/README_ru_RU.md">Русский</a>
-  <a href="readme_i18n/README_bg_BG.md">Български</a>
-  <a href="readme_i18n/README_pl_PL.md">Polski</a>
-  <a href="readme_i18n/README_pt_BR.md">Português Brasileiro</a>
-  <a href="readme_i18n/README_sv_SE.md">Svenska</a>
-  <a href="readme_i18n/README_ar_JO.md">العربية</a>
-  <a href="readme_i18n/README_vi_VN.md">Tiếng Việt</a>
-  <a href="readme_i18n/README_th_TH.md">ภาษาไทย</a>
-  <a href="readme_i18n/README_ml_IN.md">മലയാളം</a>
-</p>
+## Upstream Provenance & License
 
+- **Upstream repository**: `https://github.com/immich-app/immich`
+- **Upstream baseline commit**: `1889c09` (`fix(web): clarify external domain setting expects a URL (#33744)`)
+- **License**: GNU Affero General Public License v3.0 (AGPL-3.0) — preserved verbatim in [LICENSE](./LICENSE).
 
-> [!WARNING]
-> ⚠️ Always follow [3-2-1](https://www.backblaze.com/blog/the-3-2-1-backup-strategy/) backup plan for your precious photos and videos!
-> 
- 
+## Key Features
 
-> [!NOTE]
-> You can find the main documentation, including installation guides, at https://immich.app/.
+- **Chronological Masonry Timeline & Scrubber (`src/components/TimelineView.tsx`)**: Date-grouped photo gallery with interactive year/month scrubber, 12 preloaded atmospheric procedural photographic scenes (`src/core/scenes.ts`), drag-and-drop local photo upload with pure TypeScript binary JPEG EXIF & dimension extraction (`src/core/exif.ts`), instant search (location, camera, lens, caption, tag, person), Favorites/Archive/Trash views, and multi-select batch album assignment.
+- **Full-Screen Lightbox & EXIF Inspector (`src/components/LightboxModal.tsx`)**: Keyboard-accessible viewing stage with camera body, lens, exposure badges (`f/1.8`, `1/500s`, ISO), 5-swatch dominant color palette, editable captions/tags, people tags, and album picker.
+- **Albums, People & World Photo Map (`src/components/AlbumsLibraryView.tsx`)**: Curated albums with collage covers, renameable People face-cluster cards, interactive SVG World Photo Map with clickable geotagged pin clusters, and `.immich-library.json` metadata backup export/import with default GPS coordinate stripping.
+- **Strict `local_only` Nimi v2 Integration (`src/nimi/`)**:
+  - `local_photo_curator` AI slot pinned to `local_only: true`, `allowed_routes: [local]`, `required: false`.
+  - On-demand Album Curator & Memory Captioner drawer (`src/components/CuratorDrawer.tsx`) hosting `<nimi-model-pill slot-id="local_photo_curator">`, stripping exact GPS lat/lng before prompting, parsing structured/malformed small-model JSON resiliently, and saving curated albums + memory captions in 1 click.
+  - Passive lifecycle (`src/nimi/runtime.ts`) retaining all local state across transient disconnects.
+  - Read-only cross-app integration provider `io.github.nimiplatform.immich.library.v1` (`library.list_albums`, `library.get_stats`) that never exposes raw GPS coordinates.
 
-## Links
+## Development & Verification
 
-- [Documentation](https://docs.immich.app/)
-- [About](https://docs.immich.app/overview/introduction)
-- [Installation](https://docs.immich.app/install/requirements)
-- [Roadmap](https://immich.app/roadmap)
-- [Demo](#demo)
-- [Features](#features)
-- [Translations](https://docs.immich.app/developer/translations)
-- [Contributing](https://docs.immich.app/overview/support-the-project)
-
-## Demo
-
-Access the demo [here](https://demo.immich.app). For the mobile app, you can use `https://demo.immich.app` for the `Server Endpoint URL`.
-
-### Login credentials
-
-| Email           | Password |
-| --------------- | -------- |
-| demo@immich.app | demo     |
-
-## Features
-
-| Features                                     | Mobile | Web |
-| :------------------------------------------- | ------ | --- |
-| Upload and view videos and photos            | Yes    | Yes |
-| Auto backup when the app is opened           | Yes    | N/A |
-| Prevent duplication of assets                | Yes    | Yes |
-| Selective album(s) for backup                | Yes    | N/A |
-| Download photos and videos to local device   | Yes    | Yes |
-| Multi-user support                           | Yes    | Yes |
-| Album and Shared albums                      | Yes    | Yes |
-| Scrubbable/draggable scrollbar               | Yes    | Yes |
-| Support raw formats                          | Yes    | Yes |
-| Metadata view (EXIF, map)                    | Yes    | Yes |
-| Search by metadata, objects, faces, and CLIP | Yes    | Yes |
-| Administrative functions (user management)   | No     | Yes |
-| Background backup                            | Yes    | N/A |
-| Virtual scroll                               | Yes    | Yes |
-| OAuth support                                | Yes    | Yes |
-| API Keys                                     | N/A    | Yes |
-| LivePhoto/MotionPhoto backup and playback    | Yes    | Yes |
-| Support 360 degree image display             | No     | Yes |
-| User-defined storage structure               | Yes    | Yes |
-| Public Sharing                               | Yes    | Yes |
-| Archive and Favorites                        | Yes    | Yes |
-| Global Map                                   | Yes    | Yes |
-| Partner Sharing                              | Yes    | Yes |
-| Facial recognition and clustering            | Yes    | Yes |
-| Memories (x years ago)                       | Yes    | Yes |
-| Offline support                              | Yes    | No  |
-| Read-only gallery                            | Yes    | Yes |
-| Stacked Photos                               | Yes    | Yes |
-| Tags                                         | No     | Yes |
-| Folder View                                  | Yes    | Yes |
-
-## Translations
-
-Read more about translations [here](https://docs.immich.app/developer/translations).
-
-<a href="https://hosted.weblate.org/engage/immich/">
-<img src="https://hosted.weblate.org/widget/immich/immich/multi-auto.svg" alt="Translation status" />
-</a>
-
-## Repository activity
-
-![Activities](https://repobeats.axiom.co/api/embed/9e86d9dc3ddd137161f2f6d2e758d7863b1789cb.svg "Repobeats analytics image")
-
-## Contributors
-
-<a href="https://github.com/immich-app/immich/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=immich-app/immich" width="100%"/>
-</a>
+```bash
+pnpm install
+pnpm exec nimi-app sync
+pnpm exec tsc --noEmit
+pnpm test
+pnpm run build
+pnpm run build:web
+pnpm exec nimi-app check --json
+pnpm exec nimi-app pack --target desktop-universal --json
+```

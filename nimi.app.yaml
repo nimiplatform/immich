@@ -1,0 +1,81 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.immich
+public_slug: immich
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Immich
+    summary: Privacy-first, strictly local-only Photo & Memory Library Studio with chronological masonry timeline, client-side JPEG EXIF inspection, people clusters, interactive world photo map, GPS-stripped library backups, and an optional on-device Album Curator.
+  zh:
+    display_name: Immich 本地影像与回忆工作室
+    summary: 隐私优先的纯本地照片与回忆工作室，提供日期分组瀑布流时间轴、端侧 JPEG EXIF 解析、人物分组与世界照片地图、去除 GPS 坐标的备份导入导出，以及严格端侧相册策展助手。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: local_photo_curator
+    capability_contract: text.generate
+    label: On-Device Album Curator
+    description: Strictly local-only on-device album curator that groups local photos by theme and writes memory captions with GPS stripped before prompting.
+    required: false
+    local_only: true
+    allowed_routes:
+      - local
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4533
+  web:
+    command: pnpm run dev:web
+    local_port: 4533
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: in-app-only
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: not-applicable
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: Alex Tran and Immich contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/immich
+  support_url: https://github.com/nimiplatform/immich/issues
