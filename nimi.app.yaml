@@ -4,53 +4,54 @@ profile: standalone
 app_id: io.github.nimiplatform.immich
 public_slug: immich
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: Immich
-    summary: Privacy-first, strictly local-only Photo & Memory Library Studio with chronological masonry timeline, client-side JPEG EXIF inspection, people clusters, interactive world photo map, GPS-stripped library backups, and an optional on-device Album Curator.
+    summary: Real Immich Photo Library Companion for Desktop connecting directly to your self-hosted Immich server via the official REST API, with scoped proxying, metadata/smart search, album management, EXIF lightbox, and on-device Photo Curator.
   zh:
-    display_name: Immich 本地影像与回忆工作室
-    summary: 隐私优先的纯本地照片与回忆工作室，提供日期分组瀑布流时间轴、端侧 JPEG EXIF 解析、人物分组与世界照片地图、去除 GPS 坐标的备份导入导出，以及严格端侧相册策展助手。
+    display_name: Immich 相册伴侣
+    summary: 原生桌面版 Immich 照片库伴侣，通过官方 REST API 直连您自建的 Immich 服务器，支持受控主进程代理、元数据与智能搜索、相册管理、EXIF 预览以及严格端侧 AI 照片策展。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: local_photo_curator
+  - slot_id: curator
     capability_contract: text.generate
-    label: On-Device Album Curator
-    description: Strictly local-only on-device album curator that groups local photos by theme and writes memory captions with GPS stripped before prompting.
-    required: false
+    label: Photo Curator
+    description: Strictly on-device curator crafting album stories, captions, journal drafts, and search filters grounded in real Immich EXIF and album metadata (GPS stripped).
+    required: true
     local_only: true
     allowed_routes:
       - local
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (immich-companion/connection.json)
+      purpose: Stores your configured Immich server origin URL, server version, verified user summary, and Immich API key (encrypted with Electron safeStorage when available, or owner-only 0600 file fallback) used solely by the scoped main-process proxy
+      expected_size_band: Under 64 KiB
+    - path_pattern: Electron userData within the Nimi host profile (immich-companion/proxy-allowlist.json)
+      purpose: Machine-local allowlist restricting the main-process Immich proxy strictly to your configured HTTP/HTTPS Immich server origin
+      expected_size_band: Under 64 KiB
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4533
-  web:
-    command: pnpm run dev:web
-    local_port: 4533
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/immich-nimi-shell-win32-x64
+      runtime_entry: payload/immich-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/immich-nimi-shell-darwin-arm64
+      runtime_entry: payload/immich-nimi-shell.app/Contents/MacOS/immich-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -67,12 +68,13 @@ safety_profile:
         export_visible_marking: not-applicable
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
+    third_party_account: required
     user_content_sharing: none
     commercial_features: []
-    sensitive_data_categories: []
+    sensitive_data_categories:
+      - precise-location
   high_impact_decision_uses: []
 metadata:
   icon: assets/icon.png

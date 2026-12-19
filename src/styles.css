@@ -15,15 +15,12 @@
   --im-accent-hover: #354196;
   --im-accent-soft: #eef0ff;
   --im-accent-border: #c5cdfa;
-  --im-green: #18a558;
+  --im-green: #15803d;
   --im-green-soft: #eafaf1;
-  --im-rose: #e53955;
-  --im-rose-soft: #fff1f3;
+  --im-rose: #dc2626;
+  --im-rose-soft: #fff1f2;
   --im-amber: #d97706;
   --im-amber-soft: #fff8eb;
-  --im-map-ocean: #e7eefb;
-  --im-map-land: #cfd8ec;
-  --im-map-land-stroke: #b5c3e0;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -48,9 +45,6 @@
     --im-rose-soft: #2e141c;
     --im-amber: #fbbf24;
     --im-amber-soft: #2b210e;
-    --im-map-ocean: #101524;
-    --im-map-land: #252e47;
-    --im-map-land-stroke: #364366;
   }
 }
 
@@ -75,9 +69,6 @@
   --im-rose-soft: #2e141c;
   --im-amber: #fbbf24;
   --im-amber-soft: #2b210e;
-  --im-map-ocean: #101524;
-  --im-map-land: #252e47;
-  --im-map-land-stroke: #364366;
 }
 
 * {
@@ -138,7 +129,7 @@ body {
 }
 
 .im-photo-tile {
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 
 .im-photo-tile:hover {

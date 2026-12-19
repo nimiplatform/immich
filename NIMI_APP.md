@@ -1,45 +1,50 @@
-# Immich — Local Photo & Memory Library Studio
+# Immich — Self-Hosted Photo Library Companion
 
-Immich is a privacy-first, strictly local-only Photo & Memory Library Studio inspired by the open-source self-hosted Immich photo backup platform. Browse chronological date-grouped masonry timelines with a live year/month scrubber, upload real local photos with client-side JPEG EXIF inspection, organize curated albums and renameable people face-clusters, explore geotagged pin clusters on an interactive world map, export or import `.immich-library.json` metadata backups with optional GPS stripping, and optionally invoke a **strictly on-device (`local_only: true`) Album Curator & Memory Captioner** with zero cloud upload.
+Immich is a native desktop companion for your own self-hosted [Immich](https://immich.app) photo and video server. Connect directly to a local, LAN (`http://`), or remote (`https://`) Immich server using your Immich API key (`x-api-key`) to browse your chronological photo library, run metadata and Immich Smart Search queries, inspect full camera EXIF details in a Lightbox, create albums and add photos back to your server, invoke an on-device **Photo Curator** (`Alt+I`), and share privacy-safe photo metadata with other Nimi apps.
+
+This app is a **companion client** — it does not bundle PostgreSQL, Redis, or an Immich ML server, and it includes no fake demo photos.
 
 ## First Steps
 
-1. **Explore the Masonry Timeline immediately** — Immich opens straight into a preloaded local library of 12 curated atmospheric photographic scenes spanning 2024–2026 with realistic camera EXIF metadata, color palettes, people clusters, and geographic locations. No account, remote server, or Nimi sign-in is required to browse, search, filter, favorite, archive, or manage albums.
-2. **Upload real local photos** — Drag and drop JPEG, PNG, or WebP images directly onto the timeline or click **Upload** in the top bar. Immich reads image dimensions and parses standard JPEG EXIF metadata (camera body, lens, aperture, shutter speed, ISO, capture timestamp, and GPS coordinates) entirely inside your browser.
-3. **Inspect EXIF & organize memories** — Click any photo to open the full-screen Lightbox with keyboard navigation (`←`/`→`/`Esc`), editable captions and tags, dominant 5-color palette swatches, and complete EXIF details. Use multi-select checkboxes on the timeline to batch-add photos to albums, mark favorites, archive, or move items to trash.
-4. **Browse Albums, People, Map & Backups** — Switch to **Albums** to manage curated collections, rename client-side People face-clusters, click geotagged pin clusters on the interactive SVG World Photo Map, or export and import `.immich-library.json` library backups with GPS coordinate stripping enabled by default.
+1. **Generate an Immich API key** — Sign in to your own self-hosted Immich server in a web browser, open **Account Settings → API Keys**, and create a key with permissions for albums, assets, search, server info, and user info.
+2. **Connect your server** — Launch Immich in Nimi, enter your server URL (for example `http://192.168.1.50:2283` or `https://photos.example.com`) and your API key, then click **Test Connection** to verify `/api/server/ping`, `/api/server/version`, and `/api/users/me` before clicking **Connect**.
+3. **Browse, search, and organize** — Explore your live Timeline, switch between **Metadata Search** (city, country, camera make/model, date range, favorites) and **Smart Search** (powered by your Immich server's ML search), inspect high-resolution previews and EXIF metadata in the Lightbox, download original files, create real albums (`POST /api/albums`), and add selected assets to existing albums (`PUT /api/albums/{id}/assets`).
+4. **Disconnect or switch servers anytime** — Use **Disconnect** in the sidebar to clear your saved server configuration and proxy allowlist on this PC.
 
-## Configuration & Strictly Local-Only Album Curator (Nimi Runtime)
+## On-Device Photo Curator (Nimi Runtime)
 
-Click **Album Curator** in the top header whenever you want on-demand album curation and memory captions generated strictly by a local model on your connected Nimi device:
+Press **`Alt+I`** or click **Photo Curator** in the toolbar whenever you want on-demand curation grounded in the real EXIF, location, date, and album metadata currently loaded from your connected Immich server:
 
-- **Strict `local_only: true` Routing** — The optional `local_photo_curator` AI slot declares `local_only: true` and `allowed_routes: [local]`. Nimi Runtime enforces that inference runs solely on a local on-device model and never routes photo metadata or prompts to cloud APIs.
-- **Pre-Prompt GPS Stripping** — Before building the prompt, Immich strips all exact GPS latitude and longitude coordinates from every photo record, passing only safe metadata (photo IDs, titles, general city/country names, dates, camera gear, and tags). You can inspect the exact stripped JSON payload inside the drawer.
-- **One-Click Album & Caption Creation** — Click **Create Curated Album & Captions** to save the proposed album into your local library and write the drafted memory captions directly onto the matching photos.
+- **Strict `local_only: true` Routing** — The `curator` AI slot (`text.generate`) declares `local_only: true` and `allowed_routes: [local]`. Nimi Runtime enforces that personal photo metadata prompts run strictly on a local on-device model and never route to cloud LLM endpoints.
+- **Pre-Prompt GPS Stripping** — Exact latitude and longitude coordinates are removed before building prompts; only safe metadata (filenames, capture dates, city/country names, camera/lens info, descriptions, and album titles) is included.
+- **Three Grounded Modes** — Generate trip or event album stories, draft memory captions and journal entries, or generate concrete Immich metadata/smart search filter suggestions that you can apply with one click.
 
-If Nimi is disconnected or no local model is assigned to `local_photo_curator`, invoking the curator opens contextual Nimi guidance while keeping all local photos, albums, captions, and filters completely intact.
+Browsing, searching, viewing photos, and managing albums on your Immich server all work directly without Nimi sign-in. Connecting Nimi Runtime is only prompted on demand when you invoke the Photo Curator or register cross-app integrations.
 
-## Privacy-Safe Cross-App Library Integration
+## Cross-App Photo Library Integration
 
-When connected to Nimi Runtime, Immich passively registers the read-only local integration `io.github.nimiplatform.immich.library.v1` exposing:
+When connected to Nimi Runtime, Immich registers the read-only integration `io.github.nimiplatform.immich.photos.v1` backed live by your connected Immich server:
 
-- `library.list_albums`: returns local album titles, descriptions, photo counts, and date spans — never raw GPS coordinates.
-- `library.get_stats`: returns aggregate photo library statistics (active/favorite/archived/trash counts, album and people counts, top camera bodies, and unique countries) — never raw GPS latitude or longitude.
+- `photos.list_albums`: lists real album summaries (`id`, `albumName`, `description`, `assetCount`, date spans, and thumbnail asset ID) from `GET /api/albums`.
+- `photos.search_metadata`: queries `POST /api/search/metadata` by city, country, camera make/model, lens, date range, favorite status, or asset type and returns sanitized EXIF summaries with exact GPS latitude/longitude stripped.
 
-## Data Handling & Privacy
+Both operations fail closed when no Immich server is connected or when invalid arguments are supplied, and they never expose your Immich API key.
 
-- All local photos, captions, EXIF metadata, albums, people cluster names, and preferences are persisted locally in browser storage (`localStorage`) on your device.
-- Immich makes zero direct external network requests and collects zero analytics or telemetry.
-- `.immich-library.json` backups enable GPS coordinate stripping by default so shared or archived metadata never leaks precise home or travel coordinates unless you explicitly opt in.
+## Data Handling & Security
+
+- **Scoped Main-Process Proxy** — All Immich API requests, thumbnails, previews, and original downloads flow through a main-process proxy restricted strictly to your configured Immich server origin (`403` for any unconfigured host or cloud metadata address). The proxy attaches `x-api-key` inside the desktop main process, strips credential headers (`x-api-key`, `authorization`, `cookie`) on bodyless cross-origin redirects, and rejects cross-origin redirects carrying a request body (`403`).
+- **Local Storage on This PC** — Your server origin, verified user summary, allowlist, and API key are saved only inside the Nimi Host profile under `userData/immich-companion/` (`connection.json` and `proxy-allowlist.json`), encrypted with OS `safeStorage` when available or owner-only (`0600`) file permissions.
+- **Zero Publisher Telemetry** — This companion connects solely to the self-hosted Immich server you configure and collects no analytics, ads, or crash telemetry.
 
 ## Limitations
 
-- This standalone local web studio stores uploaded image previews inside browser storage (`localStorage`), which is subject to browser quota limits; very large original photo files are automatically scaled into compact local gallery previews when stored.
-- Client-side People clusters are local manual/metadata groupings rather than a background Python facial-recognition server daemon.
-- On-device Album Curator generation requires a local text-generation model configured in Nimi Runtime.
+- Requires an already running self-hosted Immich server (v1.118+ / v2.x REST API) reachable from this PC.
+- **Smart Search** depends on your Immich server having Immich Machine Learning enabled; if unavailable, **Metadata Search** remains fully functional.
+- Upload of new photo files and server administration tasks should be performed in your Immich web dashboard or mobile backup client.
+- **Photo Curator** requires a local text-generation model configured in Nimi Runtime.
 
 ## Help & Upstream Project
 
-- Immich Nimi adaptation & issue tracker: https://github.com/nimiplatform/immich/issues
+- Immich Nimi companion issues & support: https://github.com/nimiplatform/immich/issues
 - Upstream Immich project (AGPL-3.0 License): https://github.com/immich-app/immich
-- Immich documentation: https://immich.app/docs
+- Immich official documentation: https://immich.app/docs

@@ -62,9 +62,9 @@ export interface PassiveNimiLifecycleCallbacks {
 /**
  * Passively attaches lifecycle listeners to the sibling `<nimi-shell>`.
  * - NEVER invokes `requireNimiRuntime` on startup.
- * - Retains all local photos, albums, captions, people clusters, and filters
- *   across `nimi:scope-change({ scope: null, retained: true })` (transient disconnect),
- *   only aborting in-flight local AI curation turns.
+ * - Retains the connected Immich server session, browsed photos, albums, and search
+ *   filters across `nimi:scope-change({ scope: null, retained: true })` (transient disconnect),
+ *   only aborting in-flight on-device Photo Curator turns.
  */
 export function attachPassiveNimiLifecycle(
   callbacks: PassiveNimiLifecycleCallbacks = {},

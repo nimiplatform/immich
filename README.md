@@ -1,6 +1,6 @@
-# Immich (Nimi Strict Local-Only Adaptation)
+# Immich — Real Native Desktop Companion for Nimi
 
-Privacy-first, strictly `local_only` Nimi v2 adaptation of [Immich](https://github.com/immich-app/immich) (`managed-web` + `web` carriers, dev port `4533`, `app_id: io.github.nimiplatform.immich`).
+Native Electron companion (`carriers: [native]`, `app_id: io.github.nimiplatform.immich`, dev renderer port `4533`) connecting directly to a user's own self-hosted [Immich](https://github.com/immich-app/immich) server via the official Immich REST API (`x-api-key`).
 
 ## Upstream Provenance & License
 
@@ -8,26 +8,27 @@ Privacy-first, strictly `local_only` Nimi v2 adaptation of [Immich](https://gith
 - **Upstream baseline commit**: `1889c09` (`fix(web): clarify external domain setting expects a URL (#33744)`)
 - **License**: GNU Affero General Public License v3.0 (AGPL-3.0) — preserved verbatim in [LICENSE](./LICENSE).
 
-## Key Features
+## Architecture
 
-- **Chronological Masonry Timeline & Scrubber (`src/components/TimelineView.tsx`)**: Date-grouped photo gallery with interactive year/month scrubber, 12 preloaded atmospheric procedural photographic scenes (`src/core/scenes.ts`), drag-and-drop local photo upload with pure TypeScript binary JPEG EXIF & dimension extraction (`src/core/exif.ts`), instant search (location, camera, lens, caption, tag, person), Favorites/Archive/Trash views, and multi-select batch album assignment.
-- **Full-Screen Lightbox & EXIF Inspector (`src/components/LightboxModal.tsx`)**: Keyboard-accessible viewing stage with camera body, lens, exposure badges (`f/1.8`, `1/500s`, ISO), 5-swatch dominant color palette, editable captions/tags, people tags, and album picker.
-- **Albums, People & World Photo Map (`src/components/AlbumsLibraryView.tsx`)**: Curated albums with collage covers, renameable People face-cluster cards, interactive SVG World Photo Map with clickable geotagged pin clusters, and `.immich-library.json` metadata backup export/import with default GPS coordinate stripping.
-- **Strict `local_only` Nimi v2 Integration (`src/nimi/`)**:
-  - `local_photo_curator` AI slot pinned to `local_only: true`, `allowed_routes: [local]`, `required: false`.
-  - On-demand Album Curator & Memory Captioner drawer (`src/components/CuratorDrawer.tsx`) hosting `<nimi-model-pill slot-id="local_photo_curator">`, stripping exact GPS lat/lng before prompting, parsing structured/malformed small-model JSON resiliently, and saving curated albums + memory captions in 1 click.
-  - Passive lifecycle (`src/nimi/runtime.ts`) retaining all local state across transient disconnects.
-  - Read-only cross-app integration provider `io.github.nimiplatform.immich.library.v1` (`library.list_albums`, `library.get_stats`) that never exposes raw GPS coordinates.
+- **Scoped Main-Process Proxy (`src-electron/immich-proxy.ts`)**:
+  - Persists user-configured server origin & API key inside `userData/immich-companion/` (`connection.json` and `proxy-allowlist.json`).
+  - Strictly enforces the user-configured server origin allowlist (`403` on unconfigured hosts, cloud metadata, link-local, or `.invalid` origins).
+  - Attaches `x-api-key` inside the Electron main process (never exposed to untrusted origins or renderer storage).
+  - Strips `x-api-key`, `authorization`, and `cookie` on bodyless cross-origin redirects; fails closed (`403`, 0 bytes forwarded) on cross-origin redirects carrying a request body (`307`/`308`).
+- **Live Cross-App Integration (`src-electron/immich-photos-companion.ts`)**:
+  - Registers `io.github.nimiplatform.immich.photos.v1` via Nimi Electron Host bridge exposing live read operations `photos.list_albums` and `photos.search_metadata` (stripping exact GPS coordinates and never returning raw API keys).
+- **Companion UI (`src/`)**:
+  - **Connect to Your Immich Server** setup screen (Server URL + API Key + live Test Connection against `/api/server/ping`, `/api/server/version`, `/api/users/me`).
+  - Timeline, Metadata Search (`POST /api/search/metadata`), Smart Search (`POST /api/search/smart`), Albums browser (`GET /api/albums`, `GET /api/albums/{id}`), real album creation & write-back (`POST /api/albums`, `PUT /api/albums/{id}/assets`), and EXIF Lightbox (`GET /api/assets/{id}`, `/thumbnail`, `/original`).
+  - On-demand **Photo Curator** drawer (`Alt+I`) wired to strictly local-only `curator` (`text.generate`, `local_only: true`, `allowed_routes: [local]`) with pre-prompt GPS stripping.
 
 ## Development & Verification
 
 ```bash
 pnpm install
-pnpm exec nimi-app sync
-pnpm exec tsc --noEmit
-pnpm test
+pnpm run typecheck
+pnpm run test:app
 pnpm run build
-pnpm run build:web
-pnpm exec nimi-app check --json
-pnpm exec nimi-app pack --target desktop-universal --json
+pnpm run build:electron
+pnpm exec nimi-app check
 ```

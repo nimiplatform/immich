@@ -1,702 +1,1267 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
+  Calendar,
+  Camera,
+  Check,
+  FolderPlus,
+  Heart,
+  Image as ImageIcon,
   Images,
-  Layers,
+  Loader2,
+  LogOut,
+  MapPin,
   Moon,
+  RefreshCw,
   Search,
+  Server,
   Sparkles,
   Sun,
-  Upload,
   X,
 } from 'lucide-react';
-import { AlbumsLibraryView } from '@/components/AlbumsLibraryView';
-import { CuratorDrawer } from '@/components/CuratorDrawer';
-import { ImmichLogo } from '@/components/ImmichLogo';
-import { LightboxModal } from '@/components/LightboxModal';
-import { TimelineView } from '@/components/TimelineView';
-import { ingestLocalImageFile } from '@/core/exif';
 import {
-  exportImmichLibraryJson,
-  filterPhotos,
-  formatBytes,
-  mergeImportedLibrary,
-  parseImmichLibraryJson,
-} from '@/core/library';
-import { loadLibraryState, saveLibraryState } from '@/core/storage';
-import type {
-  ImmichLibraryState,
-  PhotoAlbum,
-  PhotoStatusFilter,
-} from '@/core/types';
-import { attachImmichLibraryProvider } from '@/nimi/library-provider';
-import {
-  attachPassiveNimiLifecycle,
-  type RequireRuntimeFn,
-} from '@/nimi/runtime';
+  createImmichClient,
+  type ImmichAlbum,
+  type ImmichAsset,
+  type ImmichMetadataSearchFilter,
+} from '@/api/immich-client';
+import { attachPassiveNimiLifecycle } from '@/nimi/runtime';
+import type { SuggestedImmichSearch } from '@/nimi/photo-curator';
+import type { ImmichHostConnectionInfo } from '@/nimi-elements';
+import { AddToAlbumModal, CreateAlbumModal } from './components/AlbumModals';
+import { ConnectServerView } from './components/ConnectServerView';
+import { ImmichLogo } from './components/ImmichLogo';
+import { LightboxModal } from './components/LightboxModal';
+import { PhotoCuratorDrawer } from './components/PhotoCuratorDrawer';
 
-type ActiveSection = 'photos' | 'albums';
+type NavSection = 'timeline' | 'favorites' | 'albums';
+type SearchMode = 'metadata' | 'smart';
+type ThemePreference = 'auto' | 'light' | 'dark';
 
-export interface AppProps {
-  readonly initialState?: ImmichLibraryState;
-  readonly requireRuntimeFn?: RequireRuntimeFn;
+interface DateGroup {
+  readonly label: string;
+  readonly dateKey: string;
+  readonly items: readonly { readonly asset: ImmichAsset; readonly flatIndex: number }[];
 }
 
-export const App: React.FC<AppProps> = ({ initialState, requireRuntimeFn }) => {
-  const [state, setState] = useState<ImmichLibraryState>(
-    () => initialState ?? loadLibraryState(),
-  );
-  const [activeSection, setActiveSection] = useState<ActiveSection>('photos');
-  const [statusFilter, setStatusFilter] = useState<PhotoStatusFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [personFilterId, setPersonFilterId] = useState<string | null>(null);
-  const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
-  const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+function groupAssetsByDate(assets: readonly ImmichAsset[]): readonly DateGroup[] {
+  const map = new Map<
+    string,
+    { label: string; items: { asset: ImmichAsset; flatIndex: number }[] }
+  >();
+
+  assets.forEach((asset, flatIndex) => {
+    const rawDate =
+      asset.exifInfo?.dateTimeOriginal || asset.localDateTime || asset.fileCreatedAt || '';
+    const dateKey = rawDate.slice(0, 10) || 'unknown';
+    let label = 'Undated';
+    if (dateKey !== 'unknown') {
+      const parsed = new Date(`${dateKey}T12:00:00Z`);
+      label = Number.isNaN(parsed.getTime())
+        ? dateKey
+        : parsed.toLocaleDateString(undefined, {
+            weekday: 'short',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+          });
+    }
+    const existing = map.get(dateKey);
+    if (existing) {
+      existing.items.push({ asset, flatIndex });
+    } else {
+      map.set(dateKey, { label, items: [{ asset, flatIndex }] });
+    }
+  });
+
+  return Array.from(map.entries()).map(([dateKey, group]) => ({
+    dateKey,
+    label: group.label,
+    items: group.items,
+  }));
+}
+
+export const App: React.FC = () => {
+  const [booting, setBooting] = useState(true);
+  const [connection, setConnection] = useState<ImmichHostConnectionInfo | null>(null);
+  const [switchingServer, setSwitchingServer] = useState(false);
+
+  const [section, setSection] = useState<NavSection>('timeline');
+  const [theme, setTheme] = useState<ThemePreference>('auto');
+
+  // Search state
+  const [searchMode, setSearchMode] = useState<SearchMode>('metadata');
+  const [smartQuery, setSmartQuery] = useState('');
+  const [cityFilter, setCityFilter] = useState('');
+  const [countryFilter, setCountryFilter] = useState('');
+  const [makeFilter, setMakeFilter] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+  const [takenAfter, setTakenAfter] = useState('');
+  const [takenBefore, setTakenBefore] = useState('');
+  const [showFilterBar, setShowFilterBar] = useState(false);
+
+  // Live server data
+  const [assets, setAssets] = useState<readonly ImmichAsset[]>([]);
+  const [assetsTotal, setAssetsTotal] = useState<number>(0);
+  const [nextPage, setNextPage] = useState<string | null>(null);
+  const [loadingAssets, setLoadingAssets] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [assetsError, setAssetsError] = useState<string | null>(null);
+
+  const [albums, setAlbums] = useState<readonly ImmichAlbum[]>([]);
+  const [loadingAlbums, setLoadingAlbums] = useState(false);
+  const [albumsError, setAlbumsError] = useState<string | null>(null);
+  const [activeAlbum, setActiveAlbum] = useState<ImmichAlbum | null>(null);
+  const [loadingAlbumDetail, setLoadingAlbumDetail] = useState(false);
+
+  // Selection, modals, lightbox, curator
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
+  const [addToAlbumIds, setAddToAlbumIds] = useState<readonly string[]>([]);
   const [curatorOpen, setCuratorOpen] = useState(false);
-  const [themeOverride, setThemeOverride] = useState<'auto' | 'light' | 'dark'>(
-    'auto',
+  const [toast, setToast] = useState<string | null>(null);
+
+  const client = useMemo(
+    () => (connection ? createImmichClient(connection.proxyBaseUrl) : null),
+    [connection],
   );
-  const [uploading, setUploading] = useState(false);
-  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
-  const [importNotice, setImportNotice] = useState<{
-    readonly type: 'ok' | 'error';
-    readonly message: string;
-  } | null>(null);
 
-  const fileUploadRef = useRef<HTMLInputElement | null>(null);
-  const stateRef = useRef<ImmichLibraryState>(state);
-  stateRef.current = state;
-
-  // Persist local photo library state to localStorage
-  useEffect(() => {
-    saveLibraryState(state);
-  }, [state]);
-
-  // Honor `surface_tone: auto` unless user toggles light/dark explicitly
+  // Apply theme attribute
   useEffect(() => {
     const root = document.documentElement;
-    if (themeOverride === 'auto') {
+    if (theme === 'auto') {
       root.removeAttribute('data-theme');
     } else {
-      root.setAttribute('data-theme', themeOverride);
+      root.setAttribute('data-theme', theme);
     }
-  }, [themeOverride]);
+  }, [theme]);
 
-  // Passive Nimi v2 lifecycle & privacy-safe cross-app integration provider.
-  // NEVER calls requireNimiRuntime on boot; retains all local data across transient disconnects.
+  // Passive Nimi lifecycle listener (never prompts on startup)
   useEffect(() => {
-    const detachLifecycle = attachPassiveNimiLifecycle();
-    const detachProvider = attachImmichLibraryProvider({
-      reader: {
-        readState: () => stateRef.current,
-      },
-    });
+    return attachPassiveNimiLifecycle();
+  }, []);
+
+  // Global Alt+I shortcut for Photo Curator drawer
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'i') {
+        if (!connection || switchingServer) return;
+        event.preventDefault();
+        setCuratorOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [connection, switchingServer]);
+
+  // Load persisted connection from main process on mount
+  useEffect(() => {
+    let active = true;
+    const loadSaved = async () => {
+      try {
+        const saved = (await window.immichNimiHost?.getConnection()) ?? null;
+        if (active) {
+          setConnection(saved);
+        }
+      } catch {
+        if (active) setConnection(null);
+      } finally {
+        if (active) setBooting(false);
+      }
+    };
+    void loadSaved();
     return () => {
-      detachLifecycle();
-      detachProvider();
+      active = false;
     };
   }, []);
 
-  const filteredPhotos = useMemo(
-    () =>
-      filterPhotos(state.photos, {
-        search: searchQuery,
-        status: statusFilter,
-        personId: personFilterId,
-        albums: state.albums,
-        people: state.people,
-      }),
-    [state.photos, state.albums, state.people, searchQuery, statusFilter, personFilterId],
-  );
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => {
+      setToast((current) => (current === message ? null : current));
+    }, 3200);
+  }, []);
 
-  const activePerson = useMemo(
-    () =>
-      personFilterId
-        ? state.people.find((p) => p.id === personFilterId) ?? null
-        : null,
-    [state.people, personFilterId],
-  );
-
-  const counts = useMemo(() => {
-    let active = 0;
-    let favorites = 0;
-    let archived = 0;
-    let trash = 0;
-    let totalBytes = 0;
-    for (const p of state.photos) {
-      totalBytes += p.exif.fileSizeBytes;
-      if (p.trashed) {
-        trash += 1;
-      } else if (p.archived) {
-        archived += 1;
-      } else {
-        active += 1;
-      }
-      if (!p.trashed && p.favorite) favorites += 1;
-    }
-    return { active, favorites, archived, trash, totalBytes };
-  }, [state.photos]);
-
-  const lightboxIndex = useMemo(
-    () =>
-      lightboxPhotoId
-        ? filteredPhotos.findIndex((p) => p.id === lightboxPhotoId)
-        : -1,
-    [filteredPhotos, lightboxPhotoId],
-  );
-
-  const lightboxPhoto = useMemo(() => {
-    if (!lightboxPhotoId) return null;
-    return (
-      filteredPhotos[lightboxIndex] ??
-      state.photos.find((p) => p.id === lightboxPhotoId) ??
-      null
-    );
-  }, [filteredPhotos, lightboxIndex, lightboxPhotoId, state.photos]);
-
-  const handleUploadFiles = async (files: FileList | readonly File[]) => {
-    const imageFiles = Array.from(files).filter(
-      (f) => !f.type || f.type.startsWith('image/'),
-    );
-    if (imageFiles.length === 0) return;
-
-    setUploading(true);
-    setUploadNotice(null);
+  const fetchAlbums = useCallback(async () => {
+    if (!client) return;
+    setLoadingAlbums(true);
+    setAlbumsError(null);
     try {
-      const imported = await Promise.all(
-        imageFiles.map((file) => ingestLocalImageFile(file)),
-      );
-      setState((prev) => ({
-        ...prev,
-        photos: [...imported, ...prev.photos],
-      }));
-      setActiveSection('photos');
-      setStatusFilter('all');
-      setUploadNotice(
-        `Added ${imported.length} local ${imported.length === 1 ? 'photo' : 'photos'} with client-side EXIF & dimension extraction.`,
-      );
-    } catch {
-      setUploadNotice('Unable to import one or more selected image files.');
+      const list = await client.listAlbums();
+      setAlbums(list);
+    } catch (cause) {
+      setAlbumsError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setUploading(false);
+      setLoadingAlbums(false);
+    }
+  }, [client]);
+
+  const buildCurrentMetadataFilter = useCallback(
+    (page: number, override?: Partial<ImmichMetadataSearchFilter>): ImmichMetadataSearchFilter => ({
+      page,
+      size: 60,
+      withExif: true,
+      order: 'desc',
+      ...(section === 'favorites' ? { isFavorite: true } : {}),
+      ...(cityFilter.trim() ? { city: cityFilter.trim() } : {}),
+      ...(countryFilter.trim() ? { country: countryFilter.trim() } : {}),
+      ...(makeFilter.trim() ? { make: makeFilter.trim() } : {}),
+      ...(modelFilter.trim() ? { model: modelFilter.trim() } : {}),
+      ...(takenAfter.trim() ? { takenAfter: takenAfter.trim() } : {}),
+      ...(takenBefore.trim() ? { takenBefore: takenBefore.trim() } : {}),
+      ...override,
+    }),
+    [section, cityFilter, countryFilter, makeFilter, modelFilter, takenAfter, takenBefore],
+  );
+
+  const fetchAssets = useCallback(
+    async (options: {
+      readonly page?: number;
+      readonly append?: boolean;
+      readonly overrideMode?: SearchMode;
+      readonly overrideSmartQuery?: string;
+      readonly overrideMetadata?: Partial<ImmichMetadataSearchFilter>;
+    } = {}) => {
+      if (!client) return;
+      const page = options.page ?? 1;
+      const append = options.append ?? false;
+      const activeMode = options.overrideMode ?? searchMode;
+      const activeSmart = (options.overrideSmartQuery ?? smartQuery).trim();
+
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingAssets(true);
+        setAssetsError(null);
+      }
+
+      try {
+        const response =
+          activeMode === 'smart' && activeSmart
+            ? await client.searchSmart({
+                query: activeSmart,
+                page,
+                size: 60,
+                withExif: true,
+                ...(section === 'favorites' ? { isFavorite: true } : {}),
+                ...(cityFilter.trim() ? { city: cityFilter.trim() } : {}),
+                ...(countryFilter.trim() ? { country: countryFilter.trim() } : {}),
+                ...(makeFilter.trim() ? { make: makeFilter.trim() } : {}),
+                ...(modelFilter.trim() ? { model: modelFilter.trim() } : {}),
+              })
+            : await client.searchMetadata(
+                buildCurrentMetadataFilter(page, options.overrideMetadata),
+              );
+
+        const nextItems = response.assets?.items ?? [];
+        setAssets((prev) => (append ? [...prev, ...nextItems] : nextItems));
+        setAssetsTotal(response.assets?.total ?? nextItems.length);
+        setNextPage(response.assets?.nextPage ?? null);
+      } catch (cause) {
+        setAssetsError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setLoadingAssets(false);
+        setLoadingMore(false);
+      }
+    },
+    [
+      client,
+      searchMode,
+      smartQuery,
+      section,
+      cityFilter,
+      countryFilter,
+      makeFilter,
+      modelFilter,
+      buildCurrentMetadataFilter,
+    ],
+  );
+
+  // Initial load when connected or switching between Timeline and Favorites
+  useEffect(() => {
+    if (!client) return;
+    void fetchAlbums();
+  }, [client, fetchAlbums]);
+
+  useEffect(() => {
+    if (!client) return;
+    if (section === 'timeline' || section === 'favorites') {
+      setActiveAlbum(null);
+      setSelectedIds(new Set());
+      void fetchAssets({ page: 1, append: false });
+    }
+  }, [client, section]);
+
+  const handleOpenAlbum = async (album: ImmichAlbum) => {
+    if (!client) return;
+    setLoadingAlbumDetail(true);
+    setSelectedIds(new Set());
+    try {
+      const full = await client.getAlbum(album.id);
+      setActiveAlbum(full);
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : 'Unable to load album details.');
+    } finally {
+      setLoadingAlbumDetail(false);
     }
   };
 
-  const handleToggleFavorite = (photoId: string) => {
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        p.id === photoId ? { ...p, favorite: !p.favorite } : p,
-      ),
-    }));
+  const handleCreateAlbum = async (input: { albumName: string; description: string }) => {
+    if (!client) return;
+    const selectedList = Array.from(selectedIds);
+    const created = await client.createAlbum({
+      albumName: input.albumName,
+      description: input.description,
+      ...(selectedList.length > 0 ? { assetIds: selectedList } : {}),
+    });
+    setSelectedIds(new Set());
+    await fetchAlbums();
+    showToast(
+      `Created album “${created.albumName}”${selectedList.length > 0 ? ` with ${selectedList.length} photo(s)` : ''}.`,
+    );
   };
 
-  const handleToggleArchive = (photoId: string) => {
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        p.id === photoId ? { ...p, archived: !p.archived, trashed: false } : p,
-      ),
-    }));
+  const handleAddAssetsToAlbum = async (albumId: string) => {
+    if (!client || addToAlbumIds.length === 0) return;
+    const results = await client.addAssetsToAlbum(albumId, addToAlbumIds);
+    const addedCount = results.filter((r) => r.success).length;
+    setSelectedIds(new Set());
+    await fetchAlbums();
+    if (activeAlbum?.id === albumId) {
+      const refreshed = await client.getAlbum(albumId);
+      setActiveAlbum(refreshed);
+    }
+    const targetName = albums.find((a) => a.id === albumId)?.albumName ?? 'album';
+    showToast(`Added ${addedCount} photo${addedCount === 1 ? '' : 's'} to “${targetName}”.`);
   };
 
-  const handleToggleTrash = (photoId: string) => {
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        p.id === photoId ? { ...p, trashed: !p.trashed } : p,
-      ),
-    }));
+  const handleDisconnect = async () => {
+    await window.immichNimiHost?.disconnect();
+    setConnection(null);
+    setSwitchingServer(false);
+    setAssets([]);
+    setAlbums([]);
+    setActiveAlbum(null);
+    setSelectedIds(new Set());
+    setLightboxIndex(null);
+    setCuratorOpen(false);
   };
 
-  const handleUpdateCaptionAndTags = (
-    photoId: string,
-    caption: string,
-    tags: readonly string[],
-  ) => {
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        p.id === photoId ? { ...p, caption, tags: [...tags] } : p,
-      ),
-    }));
+  const handleApplySuggestedSearch = (suggestion: SuggestedImmichSearch) => {
+    setSection('timeline');
+    setActiveAlbum(null);
+    if (suggestion.mode === 'smart' && suggestion.smartQuery) {
+      setSearchMode('smart');
+      setSmartQuery(suggestion.smartQuery);
+      void fetchAssets({
+        page: 1,
+        append: false,
+        overrideMode: 'smart',
+        overrideSmartQuery: suggestion.smartQuery,
+      });
+    } else if (suggestion.mode === 'metadata' && suggestion.metadataFilter) {
+      const f = suggestion.metadataFilter;
+      setSearchMode('metadata');
+      setCityFilter(f.city ?? '');
+      setCountryFilter(f.country ?? '');
+      setMakeFilter(f.make ?? '');
+      setModelFilter(f.model ?? '');
+      setTakenAfter(f.takenAfter ?? '');
+      setTakenBefore(f.takenBefore ?? '');
+      setShowFilterBar(true);
+      void fetchAssets({
+        page: 1,
+        append: false,
+        overrideMode: 'metadata',
+        overrideMetadata: f,
+      });
+    }
   };
 
-  const handleToggleSelect = (photoId: string) => {
+  const clearFilters = () => {
+    setSmartQuery('');
+    setCityFilter('');
+    setCountryFilter('');
+    setMakeFilter('');
+    setModelFilter('');
+    setTakenAfter('');
+    setTakenBefore('');
+    if (client) {
+      void fetchAssets({
+        page: 1,
+        append: false,
+        overrideMode: 'metadata',
+        overrideSmartQuery: '',
+        overrideMetadata: {
+          city: undefined,
+          country: undefined,
+          make: undefined,
+          model: undefined,
+          takenAfter: undefined,
+          takenBefore: undefined,
+        },
+      });
+    }
+  };
+
+  const toggleAssetSelected = (assetId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(photoId)) {
-        next.delete(photoId);
+      if (next.has(assetId)) {
+        next.delete(assetId);
       } else {
-        next.add(photoId);
+        next.add(assetId);
       }
       return next;
     });
   };
 
-  const handleBatchFavorite = (ids: readonly string[]) => {
-    const idSet = new Set(ids);
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        idSet.has(p.id) ? { ...p, favorite: true } : p,
-      ),
-    }));
-    setSelectedIds(new Set());
-  };
+  const visibleAssets: readonly ImmichAsset[] =
+    section === 'albums' && activeAlbum ? (activeAlbum.assets ?? []) : assets;
 
-  const handleBatchArchive = (ids: readonly string[], archived: boolean) => {
-    const idSet = new Set(ids);
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        idSet.has(p.id) ? { ...p, archived, trashed: false } : p,
-      ),
-    }));
-    setSelectedIds(new Set());
-  };
+  const groupedVisibleAssets = useMemo(() => groupAssetsByDate(visibleAssets), [visibleAssets]);
 
-  const handleBatchTrash = (ids: readonly string[], trashed: boolean) => {
-    const idSet = new Set(ids);
-    setState((prev) => ({
-      ...prev,
-      photos: prev.photos.map((p) =>
-        idSet.has(p.id) ? { ...p, trashed } : p,
-      ),
-    }));
-    setSelectedIds(new Set());
-  };
+  const hasActiveFilters = Boolean(
+    smartQuery.trim() ||
+      cityFilter.trim() ||
+      countryFilter.trim() ||
+      makeFilter.trim() ||
+      modelFilter.trim() ||
+      takenAfter.trim() ||
+      takenBefore.trim(),
+  );
 
-  const handleAddPhotosToAlbum = (
-    photoIds: readonly string[],
-    albumId: string,
-  ) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      albums: prev.albums.map((album) => {
-        if (album.id !== albumId) return album;
-        const merged = Array.from(new Set([...album.photoIds, ...photoIds]));
-        return { ...album, photoIds: merged, updatedAt: nowIso };
-      }),
-    }));
-    setSelectedIds(new Set());
-  };
+  if (booting) {
+    return (
+      <div
+        className="h-screen w-full flex items-center justify-center gap-2 text-sm"
+        style={{ backgroundColor: 'var(--im-bg)', color: 'var(--im-text-muted)' }}
+      >
+        <Loader2 className="w-4 h-4 animate-spin" />
+        Loading Immich companion…
+      </div>
+    );
+  }
 
-  const handleCreateAlbum = (
-    title: string,
-    description: string,
-    photoIds: readonly string[] = [],
-  ) => {
-    const nowIso = new Date().toISOString();
-    const album: PhotoAlbum = {
-      id: `album-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title,
-      description,
-      photoIds: [...photoIds],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    setState((prev) => ({
-      ...prev,
-      albums: [album, ...prev.albums],
-    }));
-    setSelectedIds(new Set());
-  };
+  if (!connection || switchingServer) {
+    return (
+      <ConnectServerView
+        initialServerUrl={connection?.serverUrl ?? ''}
+        onConnected={(nextConn) => {
+          setConnection(nextConn);
+          setSwitchingServer(false);
+          setSection('timeline');
+          setActiveAlbum(null);
+          setSelectedIds(new Set());
+        }}
+        onCancelSwitch={connection ? () => setSwitchingServer(false) : undefined}
+      />
+    );
+  }
 
-  const handleDeleteAlbum = (albumId: string) => {
-    setState((prev) => ({
-      ...prev,
-      albums: prev.albums.filter((a) => a.id !== albumId),
-    }));
-  };
-
-  const handleRemovePhotoFromAlbum = (albumId: string, photoId: string) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      albums: prev.albums.map((a) =>
-        a.id === albumId
-          ? {
-              ...a,
-              photoIds: a.photoIds.filter((id) => id !== photoId),
-              updatedAt: nowIso,
-            }
-          : a,
-      ),
-    }));
-  };
-
-  const handleRenamePerson = (personId: string, newName: string) => {
-    const initials =
-      newName
-        .split(/\s+/u)
-        .map((w) => w[0] ?? '')
-        .join('')
-        .slice(0, 2)
-        .toUpperCase() || 'IM';
-    setState((prev) => ({
-      ...prev,
-      people: prev.people.map((person) =>
-        person.id === personId
-          ? { ...person, name: newName, avatarInitials: initials }
-          : person,
-      ),
-    }));
-  };
-
-  const handleSaveCuratedAlbum = (
-    album: PhotoAlbum,
-    captionUpdates: Readonly<Record<string, string>>,
-  ) => {
-    setState((prev) => ({
-      ...prev,
-      albums: [album, ...prev.albums],
-      photos: prev.photos.map((photo) =>
-        captionUpdates[photo.id]
-          ? { ...photo, caption: captionUpdates[photo.id] }
-          : photo,
-      ),
-    }));
-  };
-
-  const handleExportLibrary = () => {
-    const json = exportImmichLibraryJson(state, {
-      stripGps: state.preferences.stripGpsOnExport,
-    });
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `immich-backup-${new Date().toISOString().slice(0, 10)}.immich-library.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setImportNotice({
-      type: 'ok',
-      message: state.preferences.stripGpsOnExport
-        ? `Exported .immich-library.json (${state.photos.length} photos, ${state.albums.length} albums) with exact GPS coordinates stripped.`
-        : `Exported .immich-library.json (${state.photos.length} photos, ${state.albums.length} albums) with full EXIF metadata.`,
-    });
-  };
-
-  const handleImportLibraryText = (jsonText: string) => {
+  const serverHost = (() => {
     try {
-      const parsed = parseImmichLibraryJson(jsonText);
-      const result = mergeImportedLibrary(state, parsed);
-      setState(result.nextState);
-      setImportNotice({
-        type: 'ok',
-        message: `Imported ${result.addedPhotos} new & ${result.updatedPhotos} updated photos plus ${result.addedAlbums} new albums${parsed.gpsStripped ? ' (GPS-stripped archive)' : ''}.`,
-      });
-    } catch (cause) {
-      setImportNotice({
-        type: 'error',
-        message:
-          cause instanceof Error
-            ? cause.message
-            : 'Unable to parse .immich-library.json backup.',
-      });
+      return new URL(connection.serverUrl).host;
+    } catch {
+      return connection.serverOrigin;
     }
-  };
+  })();
 
-  const toggleTheme = () => {
-    setThemeOverride((prev) => {
-      if (prev === 'auto') return 'dark';
-      if (prev === 'dark') return 'light';
-      return 'auto';
-    });
+  const cycleTheme = () => {
+    setTheme((prev) => (prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto'));
   };
 
   return (
-    <div
-      className="flex min-h-screen flex-col"
-      style={{ backgroundColor: 'var(--im-bg)', color: 'var(--im-text)' }}
-    >
-      {/* Clean Immich Top Bar — Zero permanent Nimi status bars or login cards */}
-      <header
-        className="sticky top-0 z-30 border-b backdrop-blur-md"
+    <div className="h-screen w-full flex overflow-hidden" style={{ backgroundColor: 'var(--im-bg)' }}>
+      {/* Sidebar */}
+      <aside
+        className="w-60 shrink-0 flex flex-col justify-between p-4 select-none"
         style={{
-          borderColor: 'var(--im-border)',
-          backgroundColor:
-            'color-mix(in srgb, var(--im-surface) 92%, transparent)',
+          backgroundColor: 'var(--im-surface)',
+          borderRight: '1px solid var(--im-border)',
         }}
       >
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-          {/* Authentic Immich Brand Identity */}
-          <div className="flex items-center gap-2.5">
+        <div className="space-y-5">
+          <div className="flex items-center gap-2.5 px-1">
             <ImmichLogo size={30} />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-bold tracking-tight">
-                  immich
-                </span>
-                <span
-                  className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-                  style={{
-                    backgroundColor: 'var(--im-accent-soft)',
-                    color: 'var(--im-accent)',
-                  }}
-                >
-                  Local Library
-                </span>
-              </div>
-              <p
-                className="hidden text-[11px] sm:block"
+            <div className="min-w-0">
+              <div className="font-semibold text-base leading-tight">Immich</div>
+              <div
+                className="text-xs truncate im-mono"
                 style={{ color: 'var(--im-text-subtle)' }}
+                title={`${connection.serverUrl}${connection.serverVersion ? ` (${connection.serverVersion})` : ''}`}
               >
-                Self-hosted local photo &amp; memory studio ·{' '}
-                {formatBytes(counts.totalBytes)} indexed
-              </p>
+                {serverHost}
+              </div>
             </div>
           </div>
 
-          {/* Primary Navigation Tabs */}
-          <nav
-            aria-label="Primary library views"
-            className="flex items-center gap-1 rounded-xl border p-1"
-            style={{
-              borderColor: 'var(--im-border)',
-              backgroundColor: 'var(--im-surface-muted)',
-            }}
-          >
-            <button
-              type="button"
-              data-testid="im-nav-photos"
-              onClick={() => setActiveSection('photos')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-              style={
-                activeSection === 'photos'
-                  ? { backgroundColor: 'var(--im-accent)', color: '#ffffff' }
-                  : { color: 'var(--im-text-muted)' }
-              }
-            >
-              <Images className="h-3.5 w-3.5" />
-              <span>Photos</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="im-nav-albums"
-              onClick={() => {
-                setActiveSection('albums');
-                setActiveAlbumId(null);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-              style={
-                activeSection === 'albums'
-                  ? { backgroundColor: 'var(--im-accent)', color: '#ffffff' }
-                  : { color: 'var(--im-text-muted)' }
-              }
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span>Albums</span>
-              <span
-                data-testid="im-album-count"
-                className="im-mono rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-                style={
-                  activeSection === 'albums'
-                    ? { backgroundColor: 'rgba(255,255,255,0.22)', color: '#ffffff' }
-                    : {
-                        backgroundColor: 'var(--im-accent-soft)',
-                        color: 'var(--im-accent)',
-                      }
-                }
-              >
-                {state.albums.length}
-              </span>
-            </button>
+          <nav className="space-y-1" aria-label="Library sections">
+            {[
+              { id: 'timeline' as const, label: 'Timeline & Search', icon: ImageIcon },
+              { id: 'favorites' as const, label: 'Favorites', icon: Heart },
+              {
+                id: 'albums' as const,
+                label: 'Albums',
+                icon: Images,
+                badge: albums.length,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSection(item.id);
+                    if (item.id === 'albums') {
+                      setActiveAlbum(null);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium cursor-pointer border-0 transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--im-accent-soft)' : 'transparent',
+                    color: active ? 'var(--im-accent)' : 'var(--im-text-muted)',
+                  }}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span
+                      className="text-xs px-1.5 py-0.5 rounded-full"
+                      style={{
+                        backgroundColor: active ? 'var(--im-surface)' : 'var(--im-surface-muted)',
+                        color: 'var(--im-text-muted)',
+                      }}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
+        </div>
 
-          {/* Instant Search Input */}
-          <div className="relative min-w-[200px] flex-1 max-w-xs">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
-              style={{ color: 'var(--im-text-subtle)' }}
-            />
-            <input
-              type="search"
-              data-testid="im-search-input"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                if (activeSection !== 'photos' && e.target.value.trim()) {
-                  setActiveSection('photos');
-                }
-              }}
-              placeholder="Search city, camera, tag, caption..."
-              aria-label="Search local photos by location, camera, tag, or caption"
-              className="im-input w-full py-1.5 pl-8 pr-7 text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+        <div
+          className="pt-4 space-y-2.5"
+          style={{ borderTop: '1px solid var(--im-border)' }}
+        >
+          <div className="px-2">
+            <div className="text-xs font-medium truncate">
+              {connection.userName || connection.userEmail || 'Connected User'}
+            </div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--im-text-subtle)' }}>
+              {connection.serverVersion ? `Immich ${connection.serverVersion}` : 'Connected server'}
+            </div>
           </div>
 
-          {/* Right Action Controls: Upload, Theme Toggle, On-Demand Curator */}
-          <div className="flex items-center gap-2">
-            <input
-              ref={fileUploadRef}
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={(e) => {
-                if (e.target.files) void handleUploadFiles(e.target.files);
-                e.target.value = '';
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSwitchingServer(true)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer"
+              style={{
+                backgroundColor: 'var(--im-surface-muted)',
+                color: 'var(--im-text)',
+                border: '1px solid var(--im-border)',
               }}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileUploadRef.current?.click()}
-              data-testid="im-upload-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--im-surface-muted)]"
-              style={{ borderColor: 'var(--im-border-strong)' }}
             >
-              <Upload className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Upload</span>
+              <Server className="w-3.5 h-3.5" />
+              Switch
             </button>
-
             <button
               type="button"
-              onClick={toggleTheme}
-              aria-label={`Switch theme (current: ${themeOverride})`}
-              title={`Theme: ${themeOverride}`}
-              className="rounded-lg border p-1.5 transition hover:bg-[var(--im-surface-muted)]"
-              style={{ borderColor: 'var(--im-border-strong)' }}
+              onClick={handleDisconnect}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer"
+              style={{
+                backgroundColor: 'var(--im-surface-muted)',
+                color: 'var(--im-rose)',
+                border: '1px solid var(--im-border)',
+              }}
+              title="Disconnect and clear saved Immich credentials"
             >
-              {themeOverride === 'dark' ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
+              <LogOut className="w-3.5 h-3.5" />
             </button>
-
             <button
               type="button"
-              data-testid="im-open-ai-btn"
-              onClick={() => setCuratorOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
-              style={{ backgroundColor: 'var(--im-accent)' }}
+              onClick={cycleTheme}
+              className="p-2 rounded-lg cursor-pointer"
+              style={{
+                backgroundColor: 'var(--im-surface-muted)',
+                color: 'var(--im-text-muted)',
+                border: '1px solid var(--im-border)',
+              }}
+              title={`Theme: ${theme}`}
+              aria-label={`Switch theme (current: ${theme})`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Album Curator</span>
+              {theme === 'dark' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Main Content Stage */}
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6">
-        {activeSection === 'photos' ? (
-          <TimelineView
-            photos={filteredPhotos}
-            allPhotosCount={counts.active}
-            favoritesCount={counts.favorites}
-            archivedCount={counts.archived}
-            trashCount={counts.trash}
-            albums={state.albums}
-            activePerson={activePerson}
-            statusFilter={statusFilter}
-            searchQuery={searchQuery}
-            selectedIds={selectedIds}
-            uploading={uploading}
-            uploadNotice={uploadNotice}
-            onChangeStatusFilter={setStatusFilter}
-            onClearPersonFilter={() => setPersonFilterId(null)}
-            onOpenLightbox={(photoId) => setLightboxPhotoId(photoId)}
-            onToggleSelect={handleToggleSelect}
-            onClearSelection={() => setSelectedIds(new Set())}
-            onToggleFavorite={handleToggleFavorite}
-            onBatchFavorite={handleBatchFavorite}
-            onBatchArchive={handleBatchArchive}
-            onBatchTrash={handleBatchTrash}
-            onBatchAddToAlbum={handleAddPhotosToAlbum}
-            onCreateAlbumWithSelection={(title, ids) =>
-              handleCreateAlbum(title, 'Created from timeline selection', ids)
-            }
-            onUploadFiles={(files) => void handleUploadFiles(files)}
-          />
-        ) : (
-          <AlbumsLibraryView
-            state={state}
-            activeAlbumId={activeAlbumId}
-            importNotice={importNotice}
-            onSelectAlbum={setActiveAlbumId}
-            onCreateAlbum={(title, desc) => handleCreateAlbum(title, desc, [])}
-            onDeleteAlbum={handleDeleteAlbum}
-            onRemovePhotoFromAlbum={handleRemovePhotoFromAlbum}
-            onRenamePerson={handleRenamePerson}
-            onFilterByPerson={(personId) => {
-              setPersonFilterId(personId);
-              setStatusFilter('all');
-              setActiveSection('photos');
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Top Toolbar */}
+        <header
+          className="shrink-0 px-5 py-3 flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--im-surface)',
+            borderBottom: '1px solid var(--im-border)',
+          }}
+        >
+          {section === 'albums' ? (
+            <div className="flex items-center gap-2.5">
+              {activeAlbum && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveAlbum(null);
+                    setSelectedIds(new Set());
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--im-surface-muted)',
+                    color: 'var(--im-text)',
+                    border: '1px solid var(--im-border)',
+                  }}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Albums
+                </button>
+              )}
+              <h1 className="text-base font-semibold m-0">
+                {activeAlbum ? activeAlbum.albumName : 'Albums'}
+              </h1>
+              {activeAlbum && (
+                <span className="text-xs" style={{ color: 'var(--im-text-subtle)' }}>
+                  {activeAlbum.assets?.length ?? activeAlbum.assetCount} items
+                </span>
+              )}
+            </div>
+          ) : (
+            <form
+              className="flex-1 min-w-[260px] max-w-2xl flex items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fetchAssets({ page: 1, append: false });
+              }}
+            >
+              <div
+                className="inline-flex rounded-lg p-0.5 shrink-0"
+                style={{
+                  backgroundColor: 'var(--im-surface-muted)',
+                  border: '1px solid var(--im-border)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchMode('metadata');
+                    setShowFilterBar(true);
+                  }}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium border-0 cursor-pointer"
+                  style={{
+                    backgroundColor:
+                      searchMode === 'metadata' ? 'var(--im-surface)' : 'transparent',
+                    color: searchMode === 'metadata' ? 'var(--im-text)' : 'var(--im-text-muted)',
+                  }}
+                >
+                  Metadata
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSearchMode('smart')}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium border-0 cursor-pointer"
+                  style={{
+                    backgroundColor: searchMode === 'smart' ? 'var(--im-surface)' : 'transparent',
+                    color: searchMode === 'smart' ? 'var(--im-text)' : 'var(--im-text-muted)',
+                  }}
+                >
+                  Smart Search
+                </button>
+              </div>
+
+              {searchMode === 'smart' ? (
+                <div className="relative flex-1">
+                  <Search
+                    className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+                    style={{ color: 'var(--im-text-subtle)' }}
+                  />
+                  <input
+                    type="text"
+                    value={smartQuery}
+                    onChange={(e) => setSmartQuery(e.target.value)}
+                    placeholder="Immich Smart Search (e.g. sunset mountains, street food)…"
+                    className="im-input w-full pl-9 pr-3 py-1.5 text-sm"
+                  />
+                </div>
+              ) : (
+                <div className="relative flex-1">
+                  <MapPin
+                    className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+                    style={{ color: 'var(--im-text-subtle)' }}
+                  />
+                  <input
+                    type="text"
+                    value={cityFilter}
+                    onChange={(e) => setCityFilter(e.target.value)}
+                    placeholder="Filter by city (or open metadata filters)…"
+                    className="im-input w-full pl-9 pr-3 py-1.5 text-sm"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white border-0 cursor-pointer shrink-0"
+                style={{ backgroundColor: 'var(--im-accent)' }}
+              >
+                Search
+              </button>
+
+              {searchMode === 'metadata' && (
+                <button
+                  type="button"
+                  onClick={() => setShowFilterBar((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: showFilterBar
+                      ? 'var(--im-accent-soft)'
+                      : 'var(--im-surface-muted)',
+                    color: showFilterBar ? 'var(--im-accent)' : 'var(--im-text-muted)',
+                    border: '1px solid var(--im-border)',
+                  }}
+                >
+                  Filters
+                </button>
+              )}
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="p-1.5 rounded-lg cursor-pointer bg-transparent"
+                  style={{
+                    color: 'var(--im-text-muted)',
+                    border: '1px solid var(--im-border)',
+                  }}
+                  title="Clear search filters"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </form>
+          )}
+
+          <div className="flex items-center gap-2">
+            {section === 'albums' && !activeAlbum && (
+              <button
+                type="button"
+                onClick={() => setCreateAlbumOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white border-0 cursor-pointer"
+                style={{ backgroundColor: 'var(--im-accent)' }}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                New Album
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                void fetchAlbums();
+                if (section === 'albums' && activeAlbum) {
+                  void handleOpenAlbum(activeAlbum);
+                } else {
+                  void fetchAssets({ page: 1, append: false });
+                }
+              }}
+              className="p-2 rounded-lg cursor-pointer"
+              style={{
+                backgroundColor: 'var(--im-surface-muted)',
+                color: 'var(--im-text-muted)',
+                border: '1px solid var(--im-border)',
+              }}
+              title="Refresh from Immich server"
+              aria-label="Refresh from Immich server"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingAssets || loadingAlbums ? 'animate-spin' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCuratorOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: 'var(--im-accent-soft)',
+                color: 'var(--im-accent)',
+                border: '1px solid var(--im-accent-border)',
+              }}
+              title="Open Photo Curator (Alt+I)"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Photo Curator
+            </button>
+          </div>
+        </header>
+
+        {/* Expandable Metadata Search Filter Row */}
+        {section !== 'albums' && showFilterBar && (
+          <div
+            className="shrink-0 px-5 py-2.5 flex flex-wrap items-center gap-2 text-xs"
+            style={{
+              backgroundColor: 'var(--im-surface-muted)',
+              borderBottom: '1px solid var(--im-border)',
             }}
-            onOpenLightbox={(photoId) => setLightboxPhotoId(photoId)}
-            onToggleStripGpsOnExport={(stripGps) =>
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, stripGpsOnExport: stripGps },
-              }))
-            }
-            onExportLibrary={handleExportLibrary}
-            onImportLibraryText={handleImportLibraryText}
-          />
+          >
+            <input
+              type="text"
+              value={countryFilter}
+              onChange={(e) => setCountryFilter(e.target.value)}
+              placeholder="Country"
+              className="im-input px-2.5 py-1.5 text-xs w-32"
+            />
+            <div className="relative">
+              <Camera
+                className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2"
+                style={{ color: 'var(--im-text-subtle)' }}
+              />
+              <input
+                type="text"
+                value={makeFilter}
+                onChange={(e) => setMakeFilter(e.target.value)}
+                placeholder="Camera make"
+                className="im-input pl-8 pr-2.5 py-1.5 text-xs w-36"
+              />
+            </div>
+            <input
+              type="text"
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+              placeholder="Camera model"
+              className="im-input px-2.5 py-1.5 text-xs w-36"
+            />
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5" style={{ color: 'var(--im-text-subtle)' }} />
+              <input
+                type="date"
+                value={takenAfter}
+                onChange={(e) => setTakenAfter(e.target.value)}
+                aria-label="Taken after"
+                className="im-input px-2 py-1 text-xs"
+              />
+              <span style={{ color: 'var(--im-text-subtle)' }}>to</span>
+              <input
+                type="date"
+                value={takenBefore}
+                onChange={(e) => setTakenBefore(e.target.value)}
+                aria-label="Taken before"
+                className="im-input px-2 py-1 text-xs"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchAssets({ page: 1, append: false })}
+              className="px-3 py-1.5 rounded-md font-semibold text-white border-0 cursor-pointer"
+              style={{ backgroundColor: 'var(--im-accent)' }}
+            >
+              Apply
+            </button>
+          </div>
         )}
-      </main>
 
-      {/* Full-Screen Lightbox & EXIF Inspector */}
-      <LightboxModal
-        photo={lightboxPhoto}
-        hasPrev={lightboxIndex > 0}
-        hasNext={
-          lightboxIndex !== -1 && lightboxIndex < filteredPhotos.length - 1
-        }
-        albums={state.albums}
-        people={state.people}
-        onClose={() => setLightboxPhotoId(null)}
-        onPrev={() => {
-          if (lightboxIndex > 0) {
-            setLightboxPhotoId(filteredPhotos[lightboxIndex - 1].id);
-          }
-        }}
-        onNext={() => {
-          if (
-            lightboxIndex !== -1 &&
-            lightboxIndex < filteredPhotos.length - 1
-          ) {
-            setLightboxPhotoId(filteredPhotos[lightboxIndex + 1].id);
-          }
-        }}
-        onToggleFavorite={handleToggleFavorite}
-        onToggleArchive={handleToggleArchive}
-        onToggleTrash={handleToggleTrash}
-        onAddToAlbum={(photoId, albumId) =>
-          handleAddPhotosToAlbum([photoId], albumId)
-        }
-        onUpdateCaptionAndTags={handleUpdateCaptionAndTags}
-      />
+        {/* Multi-select batch action bar */}
+        {selectedIds.size > 0 && (
+          <div
+            className="shrink-0 px-5 py-2 flex items-center justify-between gap-3 text-xs"
+            style={{
+              backgroundColor: 'var(--im-accent-soft)',
+              borderBottom: '1px solid var(--im-accent-border)',
+            }}
+          >
+            <span className="font-semibold" style={{ color: 'var(--im-accent)' }}>
+              {selectedIds.size} photo{selectedIds.size === 1 ? '' : 's'} selected
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAddToAlbumIds(Array.from(selectedIds))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold text-white border-0 cursor-pointer"
+                style={{ backgroundColor: 'var(--im-accent)' }}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                Add to Album
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateAlbumOpen(true)}
+                className="px-3 py-1.5 rounded-md font-medium cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--im-surface)',
+                  color: 'var(--im-text)',
+                  border: '1px solid var(--im-border-strong)',
+                }}
+              >
+                New Album
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="px-2.5 py-1.5 rounded-md cursor-pointer bg-transparent border-0"
+                style={{ color: 'var(--im-text-muted)' }}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
 
-      {/* On-Demand Local-Only Album Curator & Memory Captioner Drawer */}
-      <CuratorDrawer
+        {/* Scrollable Workspace */}
+        <main className="flex-1 overflow-y-auto p-5 im-scrollbar">
+          {section === 'albums' && !activeAlbum ? (
+            /* Albums Browser */
+            loadingAlbums && albums.length === 0 ? (
+              <div
+                className="flex items-center justify-center gap-2 py-20 text-sm"
+                style={{ color: 'var(--im-text-muted)' }}
+              >
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Loading albums from {serverHost}…
+              </div>
+            ) : albumsError ? (
+              <div className="im-card max-w-md mx-auto p-6 text-center space-y-3">
+                <AlertCircle className="w-7 h-7 mx-auto" style={{ color: 'var(--im-rose)' }} />
+                <div className="text-sm font-medium">{albumsError}</div>
+                <button
+                  type="button"
+                  onClick={() => void fetchAlbums()}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold text-white border-0 cursor-pointer"
+                  style={{ backgroundColor: 'var(--im-accent)' }}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : albums.length === 0 ? (
+              <div className="im-card max-w-md mx-auto p-8 text-center space-y-3">
+                <Images className="w-9 h-9 mx-auto" style={{ color: 'var(--im-text-subtle)' }} />
+                <div className="text-sm font-semibold">No albums found on your Immich server</div>
+                <p className="text-xs m-0" style={{ color: 'var(--im-text-muted)' }}>
+                  Create your first album here and it will be written directly to your Immich
+                  library.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCreateAlbumOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white border-0 cursor-pointer"
+                  style={{ backgroundColor: 'var(--im-accent)' }}
+                >
+                  <FolderPlus className="w-4 h-4" />
+                  Create Album
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {albums.map((album) => {
+                  const thumbUrl =
+                    album.albumThumbnailAssetId && client
+                      ? client.getThumbnailUrl(album.albumThumbnailAssetId, 'thumbnail')
+                      : null;
+                  return (
+                    <button
+                      key={album.id}
+                      type="button"
+                      onClick={() => void handleOpenAlbum(album)}
+                      className="im-card im-photo-tile overflow-hidden text-left p-0 cursor-pointer flex flex-col"
+                    >
+                      <div
+                        className="aspect-[4/3] w-full flex items-center justify-center overflow-hidden"
+                        style={{ backgroundColor: 'var(--im-surface-muted)' }}
+                      >
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt={album.albumName}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Images
+                            className="w-10 h-10"
+                            style={{ color: 'var(--im-text-subtle)' }}
+                          />
+                        )}
+                      </div>
+                      <div className="p-3.5">
+                        <div
+                          className="text-sm font-semibold truncate"
+                          style={{ color: 'var(--im-text)' }}
+                        >
+                          {album.albumName}
+                        </div>
+                        <div className="text-xs mt-0.5" style={{ color: 'var(--im-text-subtle)' }}>
+                          {album.assetCount} item{album.assetCount === 1 ? '' : 's'}
+                          {album.shared ? ' · Shared' : ''}
+                        </div>
+                        {album.description && (
+                          <p
+                            className="text-xs mt-1.5 mb-0 line-clamp-2"
+                            style={{ color: 'var(--im-text-muted)' }}
+                          >
+                            {album.description}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : loadingAssets || loadingAlbumDetail ? (
+            <div
+              className="flex items-center justify-center gap-2 py-20 text-sm"
+              style={{ color: 'var(--im-text-muted)' }}
+            >
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Fetching photos from {serverHost}…
+            </div>
+          ) : assetsError ? (
+            <div className="im-card max-w-md mx-auto p-6 text-center space-y-3">
+              <AlertCircle className="w-7 h-7 mx-auto" style={{ color: 'var(--im-rose)' }} />
+              <div className="text-sm font-medium">{assetsError}</div>
+              <button
+                type="button"
+                onClick={() => void fetchAssets({ page: 1, append: false })}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-white border-0 cursor-pointer"
+                style={{ backgroundColor: 'var(--im-accent)' }}
+              >
+                Retry
+              </button>
+            </div>
+          ) : visibleAssets.length === 0 ? (
+            <div className="im-card max-w-md mx-auto p-8 text-center space-y-2.5">
+              <ImageIcon className="w-9 h-9 mx-auto" style={{ color: 'var(--im-text-subtle)' }} />
+              <div className="text-sm font-semibold">
+                {activeAlbum
+                  ? 'This album currently has no photos'
+                  : hasActiveFilters
+                    ? 'No photos matched your Immich search'
+                    : 'No photos returned from your Immich server'}
+              </div>
+              <p className="text-xs m-0" style={{ color: 'var(--im-text-muted)' }}>
+                {hasActiveFilters
+                  ? 'Try adjusting or clearing your metadata or smart search filters.'
+                  : 'Upload photos through your Immich web or mobile app, then click Refresh.'}
+              </p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="mt-2 px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--im-surface-muted)',
+                    color: 'var(--im-text)',
+                    border: '1px solid var(--im-border-strong)',
+                  }}
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {activeAlbum?.description && (
+                <p className="text-sm m-0" style={{ color: 'var(--im-text-muted)' }}>
+                  {activeAlbum.description}
+                </p>
+              )}
+
+              {!activeAlbum && (
+                <div className="text-xs" style={{ color: 'var(--im-text-subtle)' }}>
+                  Showing {assets.length}
+                  {assetsTotal > assets.length ? ` of ${assetsTotal}` : ''} item
+                  {assets.length === 1 ? '' : 's'}
+                </div>
+              )}
+
+              {groupedVisibleAssets.map((group) => (
+                <section key={group.dateKey} className="space-y-2.5">
+                  <h2
+                    className="text-xs font-semibold uppercase tracking-wider m-0"
+                    style={{ color: 'var(--im-text-subtle)' }}
+                  >
+                    {group.label}
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-2.5">
+                    {group.items.map(({ asset, flatIndex }) => {
+                      const isSelected = selectedIds.has(asset.id);
+                      const thumbUrl = client
+                        ? client.getThumbnailUrl(asset.id, 'thumbnail')
+                        : '';
+                      const city = asset.exifInfo?.city;
+                      return (
+                        <div
+                          key={asset.id}
+                          className="group relative aspect-square rounded-xl overflow-hidden im-photo-tile"
+                          style={{
+                            backgroundColor: 'var(--im-surface-muted)',
+                            outline: isSelected ? '2px solid var(--im-accent)' : 'none',
+                            outlineOffset: '2px',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setLightboxIndex(flatIndex)}
+                            className="w-full h-full p-0 border-0 bg-transparent cursor-pointer block"
+                          >
+                            <img
+                              src={thumbUrl}
+                              alt={asset.originalFileName}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleAssetSelected(asset.id);
+                            }}
+                            aria-label={
+                              isSelected
+                                ? `Deselect ${asset.originalFileName}`
+                                : `Select ${asset.originalFileName}`
+                            }
+                            className={`absolute top-2 left-2 w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition-opacity border-0 ${
+                              isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            }`}
+                            style={{
+                              backgroundColor: isSelected
+                                ? 'var(--im-accent)'
+                                : 'rgba(15, 18, 28, 0.65)',
+                              color: '#ffffff',
+                            }}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+
+                          {asset.isFavorite && (
+                            <span className="absolute top-2 right-2 p-1 rounded-full bg-black/50 text-rose-400">
+                              <Heart className="w-3 h-3 fill-current" />
+                            </span>
+                          )}
+
+                          {city && (
+                            <span className="absolute bottom-1.5 left-1.5 right-1.5 px-2 py-0.5 rounded-md text-[11px] text-white bg-black/55 truncate pointer-events-none">
+                              {city}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+
+              {!activeAlbum && nextPage && (
+                <div className="flex justify-center pt-2 pb-6">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => {
+                      const parsedNext = Number.parseInt(nextPage, 10);
+                      if (Number.isFinite(parsedNext) && parsedNext > 1) {
+                        void fetchAssets({ page: parsedNext, append: true });
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--im-surface)',
+                      color: 'var(--im-text)',
+                      border: '1px solid var(--im-border-strong)',
+                    }}
+                  >
+                    {loadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Load More Photos
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Lightbox */}
+      {lightboxIndex !== null && client && (
+        <LightboxModal
+          assets={visibleAssets}
+          currentIndex={lightboxIndex}
+          client={client}
+          onClose={() => setLightboxIndex(null)}
+          onNavigate={setLightboxIndex}
+          onAddToAlbum={(asset) => {
+            setLightboxIndex(null);
+            setAddToAlbumIds([asset.id]);
+          }}
+        />
+      )}
+
+      {/* On-demand Photo Curator Drawer (Alt+I) */}
+      <PhotoCuratorDrawer
         open={curatorOpen}
-        state={state}
         onClose={() => setCuratorOpen(false)}
-        onSaveCuratedAlbum={handleSaveCuratedAlbum}
-        onOpenSavedAlbum={(albumId) => {
-          setActiveSection('albums');
-          setActiveAlbumId(albumId);
-        }}
-        requireRuntimeFn={requireRuntimeFn}
+        assets={
+          selectedIds.size > 0
+            ? visibleAssets.filter((a) => selectedIds.has(a.id))
+            : visibleAssets
+        }
+        albums={albums}
+        activeAlbumName={activeAlbum?.albumName ?? null}
+        onApplySuggestedSearch={handleApplySuggestedSearch}
       />
+
+      {/* Album Modals */}
+      <CreateAlbumModal
+        open={createAlbumOpen}
+        selectedAssetCount={selectedIds.size}
+        onClose={() => setCreateAlbumOpen(false)}
+        onSubmit={handleCreateAlbum}
+      />
+
+      <AddToAlbumModal
+        open={addToAlbumIds.length > 0}
+        albums={albums}
+        assetIds={addToAlbumIds}
+        onClose={() => setAddToAlbumIds([])}
+        onSelectAlbum={handleAddAssetsToAlbum}
+        onCreateNewWithSelection={() => {
+          setSelectedIds(new Set(addToAlbumIds));
+          setCreateAlbumOpen(true);
+        }}
+      />
+
+      {/* Transient operation toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-xs font-medium shadow-lg"
+          style={{
+            backgroundColor: 'var(--im-text)',
+            color: 'var(--im-surface)',
+          }}
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 };
