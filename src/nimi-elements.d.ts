@@ -3,6 +3,16 @@ import type {
   NimiShellIntrinsicProps,
 } from '@nimiplatform/app-shell';
 
+export type ImmichReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface ImmichReconnectHint {
+  readonly serverUrl: string;
+  readonly reason: ImmichReconnectReason;
+}
+
 export interface ImmichHostConnectionInfo {
   readonly serverUrl: string;
   readonly serverOrigin: string;
@@ -12,6 +22,7 @@ export interface ImmichHostConnectionInfo {
   readonly userEmail: string | null;
   readonly connectedAt: string;
   readonly proxyBaseUrl: string;
+  readonly sessionOnly: boolean;
 }
 
 export interface ImmichHostVerifiedInfo {
@@ -25,6 +36,7 @@ export interface ImmichHostVerifiedInfo {
 
 export interface ImmichNimiHostBridge {
   readonly getConnection: () => Promise<ImmichHostConnectionInfo | null>;
+  readonly getReconnectHint?: () => Promise<ImmichReconnectHint | null>;
   readonly testConnection: (payload: {
     readonly serverUrl: string;
     readonly apiKey: string;

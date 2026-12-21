@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const IMMICH_PROXY_PREFIX = '/_immich_proxy';
@@ -12,6 +13,19 @@ function hasControlChars(value: string): boolean {
     }
   }
   return false;
+}
+
+async function atomicWritePrivateFile(filePath: string, content: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  await mkdir(dir, { mode: 0o700, recursive: true });
+  const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 const BLOCKED_METADATA_HOSTS = new Set([
@@ -45,7 +59,6 @@ export const CREDENTIAL_REQUEST_HEADERS = [
 const FORWARDED_REQUEST_HEADERS = [
   'accept',
   'accept-language',
-  ...CREDENTIAL_REQUEST_HEADERS,
   'cache-control',
   'content-type',
   'if-modified-since',
@@ -53,6 +66,27 @@ const FORWARDED_REQUEST_HEADERS = [
   'if-range',
   'range',
 ] as const;
+
+const CREDENTIAL_QUERY_KEYS = new Set([
+  'access_token',
+  'api_key',
+  'apikey',
+  'auth',
+  'authorization',
+  'cookie',
+  'jwt',
+  'key',
+  'p',
+  'password',
+  's',
+  'secret',
+  'session',
+  'session_id',
+  't',
+  'token',
+  'x-api-key',
+  'x_api_key',
+]);
 
 const STRIPPED_RESPONSE_HEADERS = new Set([
   'clear-site-data',
@@ -72,6 +106,16 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
   'x-frame-options',
 ]);
 
+export type ImmichReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface ImmichReconnectHint {
+  readonly serverUrl: string;
+  readonly reason: ImmichReconnectReason;
+}
+
 export interface ImmichSecretCipher {
   readonly isAvailable: () => boolean;
   readonly encrypt: (plaintext: string) => string;
@@ -87,6 +131,7 @@ export interface ImmichConnectionProfile {
   readonly userName: string | null;
   readonly userEmail: string | null;
   readonly connectedAt: string;
+  readonly sessionOnly: boolean;
 }
 
 export interface ImmichPublicConnectionProfile {
@@ -97,6 +142,7 @@ export interface ImmichPublicConnectionProfile {
   readonly userName: string | null;
   readonly userEmail: string | null;
   readonly connectedAt: string;
+  readonly sessionOnly: boolean;
 }
 
 export interface VerifiedImmichConnection {
@@ -112,6 +158,7 @@ export interface ImmichProxyHandlerOptions {
   readonly allowlist: ImmichServerOriginAllowlist;
   readonly fetchImpl?: typeof fetch;
   readonly getApiKeyForOrigin?: (origin: string) => string | null | undefined;
+  readonly getActiveServerBasePath?: (origin: string) => string | null;
   readonly rendererOrigin: string;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
@@ -120,6 +167,8 @@ export interface ImmichProxyHandlerOptions {
 export interface ParsedImmichProxyTarget {
   readonly targetOrigin: string;
   readonly targetUrl: URL;
+  readonly canonicalPathSegments: readonly string[];
+  readonly canonicalPathname: string;
 }
 
 export class ImmichProxyValidationError extends Error {
@@ -189,11 +238,97 @@ export function validateImmichServerOrigin(rawUrl: string): string {
   return parsed.origin;
 }
 
+export function parseCanonicalPathSegments(rawPathname: string): readonly string[] {
+  if (typeof rawPathname !== 'string' || hasControlChars(rawPathname)) {
+    throw new ImmichProxyValidationError('Proxy target path contains control characters.', 400);
+  }
+  if (rawPathname.includes('\\')) {
+    throw new ImmichProxyValidationError('Proxy target path contains forbidden characters.', 400);
+  }
+
+  const trimmedStart = rawPathname.startsWith('/') ? rawPathname.slice(1) : rawPathname;
+  if (trimmedStart === '') {
+    return [];
+  }
+
+  const rawSegments = trimmedStart.split('/');
+  const canonical: string[] = [];
+
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const rawSegment = rawSegments[i] ?? '';
+    if (rawSegment === '') {
+      if (i === rawSegments.length - 1) {
+        continue;
+      }
+      throw new ImmichProxyValidationError('Proxy target path contains empty segments.', 400);
+    }
+
+    if (/%2f|%5c/iu.test(rawSegment)) {
+      throw new ImmichProxyValidationError(
+        'Proxy target path segment contains encoded path separators.',
+        400,
+      );
+    }
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      throw new ImmichProxyValidationError(
+        'Proxy target path segment has invalid percent-encoding.',
+        400,
+      );
+    }
+
+    if (decoded.includes('\0') || hasControlChars(decoded)) {
+      throw new ImmichProxyValidationError(
+        'Proxy target path segment contains control characters.',
+        400,
+      );
+    }
+
+    if (decoded.includes('/') || decoded.includes('\\')) {
+      throw new ImmichProxyValidationError(
+        'Proxy target path segment contains forbidden path separators.',
+        400,
+      );
+    }
+
+    if (decoded === '.' || decoded === '..') {
+      throw new ImmichProxyValidationError(
+        'Proxy target path must not contain dot traversal segments.',
+        400,
+      );
+    }
+
+    canonical.push(decoded);
+  }
+
+  return canonical;
+}
+
+function buildCanonicalPathname(segments: readonly string[]): string {
+  if (segments.length === 0) {
+    return '/';
+  }
+  return `/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`;
+}
+
 export function normalizeImmichServerUrl(rawUrl: string): string {
   const origin = validateImmichServerOrigin(rawUrl);
   const parsed = new URL(rawUrl.trim());
-  const cleanSubpath = parsed.pathname.replace(/\/+$/u, '').replace(/\/api$/iu, '');
-  const subpath = cleanSubpath === '/' ? '' : cleanSubpath;
+  if (parsed.search || parsed.hash) {
+    throw new ImmichProxyValidationError(
+      'Immich server URL must not contain query parameters or hash fragments.',
+    );
+  }
+  const canonicalSegments = parseCanonicalPathSegments(parsed.pathname);
+  const trimmedSegments =
+    canonicalSegments.length > 0 &&
+    canonicalSegments[canonicalSegments.length - 1]?.toLowerCase() === 'api'
+      ? canonicalSegments.slice(0, -1)
+      : canonicalSegments;
+  const subpath = trimmedSegments.length > 0 ? buildCanonicalPathname(trimmedSegments) : '';
   return `${origin}${subpath}`;
 }
 
@@ -208,6 +343,7 @@ export function toPublicConnectionProfile(
     userName: profile.userName,
     userEmail: profile.userEmail,
     connectedAt: profile.connectedAt,
+    sessionOnly: profile.sessionOnly,
   };
 }
 
@@ -258,6 +394,7 @@ export class ImmichServerOriginAllowlist {
       if (!Array.isArray(parsed?.origins)) {
         return;
       }
+      this.origins.clear();
       for (const item of parsed.origins) {
         if (typeof item !== 'string') {
           continue;
@@ -279,11 +416,7 @@ export class ImmichServerOriginAllowlist {
       if (typeof item !== 'string' || !item.trim()) {
         continue;
       }
-      try {
-        next.add(validateImmichServerOrigin(item));
-      } catch {
-        // Ignore invalid URL drafts.
-      }
+      next.add(validateImmichServerOrigin(item));
     }
     this.origins.clear();
     for (const origin of next) {
@@ -302,12 +435,9 @@ export class ImmichServerOriginAllowlist {
     if (!this.storageFilePath) {
       return;
     }
-    const dir = path.dirname(this.storageFilePath);
-    await mkdir(dir, { mode: 0o700, recursive: true });
-    await writeFile(
+    await atomicWritePrivateFile(
       this.storageFilePath,
       `${JSON.stringify({ origins: this.list() }, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o600 },
     );
   }
 }
@@ -325,6 +455,7 @@ interface StoredConnectionFilePayload {
 
 export class ImmichConnectionStore {
   private profile: ImmichConnectionProfile | null = null;
+  private reconnectHint: ImmichReconnectHint | null = null;
 
   constructor(
     private readonly storageFilePath: string | null,
@@ -340,6 +471,10 @@ export class ImmichConnectionStore {
     return this.profile ? toPublicConnectionProfile(this.profile) : null;
   }
 
+  getReconnectHint(): ImmichReconnectHint | null {
+    return this.reconnectHint;
+  }
+
   getApiKeyForOrigin(origin: string): string | null {
     if (!this.profile) {
       return null;
@@ -352,61 +487,154 @@ export class ImmichConnectionStore {
     }
   }
 
-  async load(): Promise<ImmichConnectionProfile | null> {
-    if (!this.storageFilePath) {
-      return this.profile;
+  getBasePathnameForOrigin(origin: string): string | null {
+    if (!this.profile) {
+      return null;
     }
     try {
-      const raw = await readFile(this.storageFilePath, 'utf8');
+      const canonical = validateImmichServerOrigin(origin);
+      if (canonical !== this.profile.serverOrigin) {
+        return null;
+      }
+      return new URL(this.profile.serverUrl).pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeDiskPayload(payload: Record<string, unknown>): Promise<void> {
+    if (!this.storageFilePath) {
+      return;
+    }
+    await atomicWritePrivateFile(
+      this.storageFilePath,
+      `${JSON.stringify(payload, null, 2)}\n`,
+    );
+  }
+
+  async load(): Promise<ImmichConnectionProfile | null> {
+    if (!this.storageFilePath) {
+      await this.allowlist.syncOrigins(this.profile ? [this.profile.serverOrigin] : []);
+      return this.profile;
+    }
+
+    let raw: string;
+    try {
+      raw = await readFile(this.storageFilePath, 'utf8');
+    } catch {
+      this.profile = null;
+      this.reconnectHint = null;
+      await this.allowlist.syncOrigins([]);
+      return null;
+    }
+
+    try {
       const parsed = JSON.parse(raw) as StoredConnectionFilePayload;
       const serverUrl = normalizeImmichServerUrl(
         typeof parsed?.serverUrl === 'string' ? parsed.serverUrl : '',
       );
       const serverOrigin = new URL(serverUrl).origin;
 
-      let apiKey = '';
-      if (
-        typeof parsed?.apiKeyEncrypted === 'string' &&
-        parsed.apiKeyEncrypted.trim() &&
-        this.cipher?.isAvailable()
-      ) {
-        apiKey = validateImmichApiKey(this.cipher.decrypt(parsed.apiKeyEncrypted));
-      } else if (typeof parsed?.apiKey === 'string' && parsed.apiKey.trim()) {
-        apiKey = validateImmichApiKey(parsed.apiKey);
-      } else {
-        this.profile = null;
-        return null;
+      const hasLegacyPlaintext =
+        typeof parsed?.apiKey === 'string' && parsed.apiKey.trim().length > 0;
+      const hasLegacyKeyField = 'apiKey' in parsed;
+      const hasEncryptedField =
+        typeof parsed?.apiKeyEncrypted === 'string' && parsed.apiKeyEncrypted.trim().length > 0;
+
+      const serverVersion =
+        typeof parsed.serverVersion === 'string' && parsed.serverVersion.trim()
+          ? parsed.serverVersion.trim()
+          : null;
+      const userId =
+        typeof parsed.userId === 'string' && parsed.userId.trim() ? parsed.userId.trim() : null;
+      const userName =
+        typeof parsed.userName === 'string' && parsed.userName.trim()
+          ? parsed.userName.trim()
+          : null;
+      const userEmail =
+        typeof parsed.userEmail === 'string' && parsed.userEmail.trim()
+          ? parsed.userEmail.trim()
+          : null;
+      const connectedAt =
+        typeof parsed.connectedAt === 'string' && parsed.connectedAt.trim()
+          ? parsed.connectedAt.trim()
+          : new Date().toISOString();
+
+      let apiKey: string | null = null;
+      if (hasEncryptedField && this.cipher?.isAvailable()) {
+        try {
+          apiKey = validateImmichApiKey(
+            this.cipher.decrypt((parsed.apiKeyEncrypted as string).trim()),
+          );
+        } catch {
+          apiKey = null;
+        }
       }
 
-      this.profile = {
-        serverUrl,
-        serverOrigin,
-        apiKey,
-        serverVersion:
-          typeof parsed.serverVersion === 'string' && parsed.serverVersion.trim()
-            ? parsed.serverVersion.trim()
-            : null,
-        userId:
-          typeof parsed.userId === 'string' && parsed.userId.trim()
-            ? parsed.userId.trim()
-            : null,
-        userName:
-          typeof parsed.userName === 'string' && parsed.userName.trim()
-            ? parsed.userName.trim()
-            : null,
-        userEmail:
-          typeof parsed.userEmail === 'string' && parsed.userEmail.trim()
-            ? parsed.userEmail.trim()
-            : null,
-        connectedAt:
-          typeof parsed.connectedAt === 'string' && parsed.connectedAt.trim()
-            ? parsed.connectedAt.trim()
-            : new Date().toISOString(),
-      };
-      await this.allowlist.syncOrigins([serverOrigin]);
-      return this.profile;
-    } catch {
+      if (apiKey) {
+        if (hasLegacyPlaintext || hasLegacyKeyField) {
+          await this.writeDiskPayload({
+            serverUrl,
+            apiKeyEncrypted: (parsed.apiKeyEncrypted as string).trim(),
+            serverVersion,
+            userId,
+            userName,
+            userEmail,
+            connectedAt,
+          });
+        }
+        this.profile = {
+          serverUrl,
+          serverOrigin,
+          apiKey,
+          serverVersion,
+          userId,
+          userName,
+          userEmail,
+          connectedAt,
+          sessionOnly: false,
+        };
+        this.reconnectHint = null;
+        await this.allowlist.syncOrigins([serverOrigin]);
+        return this.profile;
+      }
+
+      // Never accept plaintext apiKey from disk; purge any legacy plaintext credential and require reconnect.
       this.profile = null;
+      if (hasLegacyPlaintext || hasLegacyKeyField) {
+        await this.writeDiskPayload({
+          serverUrl,
+          serverVersion,
+          userId,
+          userName,
+          userEmail,
+          connectedAt,
+        });
+        this.reconnectHint = {
+          serverUrl,
+          reason: 'legacy-plaintext-purged',
+        };
+      } else if (hasEncryptedField) {
+        this.reconnectHint = {
+          serverUrl,
+          reason: 'encryption-unavailable',
+        };
+      } else {
+        this.reconnectHint = {
+          serverUrl,
+          reason: 'session-only-reconnect',
+        };
+      }
+
+      await this.allowlist.syncOrigins([]);
+      return null;
+    } catch {
+      if (raw.includes('apiKey')) {
+        await rm(this.storageFilePath, { force: true }).catch(() => undefined);
+      }
+      this.profile = null;
+      this.reconnectHint = null;
+      await this.allowlist.syncOrigins([]);
       return null;
     }
   }
@@ -423,6 +651,19 @@ export class ImmichConnectionStore {
     const serverUrl = normalizeImmichServerUrl(input.serverUrl);
     const serverOrigin = new URL(serverUrl).origin;
     const apiKey = validateImmichApiKey(input.apiKey);
+
+    let encryptedApiKey: string | null = null;
+    if (this.cipher?.isAvailable()) {
+      try {
+        const candidate = this.cipher.encrypt(apiKey);
+        if (typeof candidate === 'string' && candidate.trim()) {
+          encryptedApiKey = candidate.trim();
+        }
+      } catch {
+        encryptedApiKey = null;
+      }
+    }
+    const sessionOnly = encryptedApiKey === null;
 
     const next: ImmichConnectionProfile = {
       serverUrl,
@@ -443,29 +684,26 @@ export class ImmichConnectionStore {
           ? input.userEmail.trim()
           : null,
       connectedAt: input.connectedAt ?? new Date().toISOString(),
+      sessionOnly,
     };
 
     this.profile = next;
+    this.reconnectHint = null;
     await this.allowlist.syncOrigins([serverOrigin]);
 
     if (this.storageFilePath) {
-      const dir = path.dirname(this.storageFilePath);
-      await mkdir(dir, { mode: 0o700, recursive: true });
-      const encrypted = this.cipher?.isAvailable() ? this.cipher.encrypt(apiKey) : null;
-      const diskPayload = {
+      // Never write apiKey in plaintext to disk. When OS encryption is unavailable,
+      // persist only non-sensitive server metadata (overwriting any stale legacy plaintext key)
+      // and keep the API key strictly in session-only process memory.
+      await this.writeDiskPayload({
         serverUrl: next.serverUrl,
-        ...(encrypted ? { apiKeyEncrypted: encrypted } : { apiKey: next.apiKey }),
+        ...(encryptedApiKey ? { apiKeyEncrypted: encryptedApiKey } : {}),
         serverVersion: next.serverVersion,
         userId: next.userId,
         userName: next.userName,
         userEmail: next.userEmail,
         connectedAt: next.connectedAt,
-      };
-      await writeFile(
-        this.storageFilePath,
-        `${JSON.stringify(diskPayload, null, 2)}\n`,
-        { encoding: 'utf8', mode: 0o600 },
-      );
+      });
     }
 
     return next;
@@ -473,6 +711,7 @@ export class ImmichConnectionStore {
 
   async clear(): Promise<void> {
     this.profile = null;
+    this.reconnectHint = null;
     await this.allowlist.clear();
     if (this.storageFilePath) {
       await rm(this.storageFilePath, { force: true });
@@ -560,17 +799,120 @@ export function parseImmichProxyRequestUrl(requestUrl: URL): ParsedImmichProxyTa
 
   const targetOrigin = validateImmichServerOrigin(candidateBase.origin);
   const restSegments = segments.slice(2);
-  const restPath = restSegments.length > 0 ? `/${restSegments.join('/')}` : '/';
+  const rawRestPath = restSegments.length > 0 ? `/${restSegments.join('/')}` : '/';
+  const canonicalPathSegments = parseCanonicalPathSegments(rawRestPath);
+  const canonicalPathname = buildCanonicalPathname(canonicalPathSegments);
 
   const targetUrl = new URL(targetOrigin);
-  targetUrl.pathname = restPath;
+  targetUrl.pathname = canonicalPathname;
   targetUrl.search = requestUrl.search;
 
   if (targetUrl.origin !== targetOrigin) {
     throw new ImmichProxyValidationError('Resolved target URL escaped target origin.');
   }
 
-  return { targetOrigin, targetUrl };
+  return { targetOrigin, targetUrl, canonicalPathSegments, canonicalPathname };
+}
+
+/**
+ * Enforces configured server subpath binding and blocks unattended photo uploads
+ * or bulk asset deletions directly inside the main-process proxy.
+ */
+export function enforceImmichSafetyPolicy(
+  method: string,
+  pathname: string,
+  configuredBasePathname = '/',
+): Response | null {
+  const normalizedMethod = method.toUpperCase();
+
+  let segments: readonly string[];
+  let baseSegments: readonly string[];
+  try {
+    segments = parseCanonicalPathSegments(pathname);
+    baseSegments = parseCanonicalPathSegments(configuredBasePathname);
+  } catch (error) {
+    const status = error instanceof ImmichProxyValidationError ? error.statusCode : 400;
+    const message = error instanceof Error ? error.message : 'Invalid Immich target path.';
+    return Response.json({ error: message }, { status });
+  }
+
+  if (baseSegments.length > 0) {
+    const matchesBasePath =
+      segments.length >= baseSegments.length &&
+      baseSegments.every((seg, idx) => segments[idx] === seg);
+    if (!matchesBasePath) {
+      return Response.json(
+        {
+          error:
+            'Immich companion only permits requests under your configured Immich server path.',
+        },
+        { status: 403 },
+      );
+    }
+  }
+
+  const relativeSegments = segments.slice(baseSegments.length);
+  const seg0Lower = relativeSegments[0]?.toLowerCase() ?? '';
+  const seg1Lower = relativeSegments[1]?.toLowerCase() ?? '';
+
+  if (
+    (normalizedMethod === 'POST' || normalizedMethod === 'PUT') &&
+    relativeSegments.length === 2 &&
+    seg0Lower === 'api' &&
+    seg1Lower === 'assets'
+  ) {
+    return Response.json(
+      {
+        error:
+          'Photo upload (/api/assets) is disabled in Immich Companion. Upload photos via your Immich web dashboard or mobile client.',
+      },
+      { status: 403 },
+    );
+  }
+
+  if (
+    normalizedMethod === 'DELETE' &&
+    relativeSegments.length === 2 &&
+    seg0Lower === 'api' &&
+    seg1Lower === 'assets'
+  ) {
+    return Response.json(
+      {
+        error:
+          'Bulk asset deletion (/api/assets) is disabled in Immich Companion. Manage deletions in your Immich web dashboard.',
+      },
+      { status: 403 },
+    );
+  }
+
+  return null;
+}
+
+function stripCrossOriginQueryCredentials(
+  sourceUrl: URL,
+  targetUrl: URL,
+  activeApiKey?: string | null,
+): void {
+  const sourceCredentialValues = new Set<string>();
+  if (activeApiKey && activeApiKey.trim()) {
+    sourceCredentialValues.add(activeApiKey.trim());
+  }
+  for (const [key, value] of sourceUrl.searchParams.entries()) {
+    if (CREDENTIAL_QUERY_KEYS.has(key.toLowerCase()) && value) {
+      sourceCredentialValues.add(value);
+    }
+  }
+
+  const keysToDelete: string[] = [];
+  for (const [key, value] of targetUrl.searchParams.entries()) {
+    const lower = key.toLowerCase();
+    if (CREDENTIAL_QUERY_KEYS.has(lower) || (value && sourceCredentialValues.has(value))) {
+      keysToDelete.push(key);
+    }
+  }
+  for (const key of keysToDelete) {
+    targetUrl.searchParams.delete(key);
+  }
 }
 
 export async function handleImmichProxyRequest(
@@ -615,6 +957,37 @@ export async function handleImmichProxyRequest(
     );
   }
 
+  // Enforce selected-server origin binding: only inject main-process API key for the active origin.
+  const storedApiKey = options.getApiKeyForOrigin?.(parsedTarget.targetOrigin) ?? null;
+  if (!storedApiKey || hasControlChars(storedApiKey)) {
+    return Response.json(
+      {
+        error:
+          'No active Immich server credentials are available for this origin. Connect to your Immich server first.',
+      },
+      { status: 401 },
+    );
+  }
+
+  const configuredBasePathname = options.getActiveServerBasePath
+    ? options.getActiveServerBasePath(parsedTarget.targetOrigin)
+    : '/';
+  if (configuredBasePathname === null) {
+    return Response.json(
+      { error: 'Target Immich server origin does not match the active server configuration.' },
+      { status: 403 },
+    );
+  }
+
+  const safetyViolation = enforceImmichSafetyPolicy(
+    method,
+    parsedTarget.canonicalPathname,
+    configuredBasePathname,
+  );
+  if (safetyViolation) {
+    return safetyViolation;
+  }
+
   const forwardedHeaders = new Headers();
   for (const headerName of FORWARDED_REQUEST_HEADERS) {
     const value = request.headers.get(headerName);
@@ -623,11 +996,9 @@ export async function handleImmichProxyRequest(
     }
   }
 
-  // Attach configured Immich API key in main process strictly for the configured server origin.
-  const storedApiKey = options.getApiKeyForOrigin?.(parsedTarget.targetOrigin);
-  if (storedApiKey && !hasControlChars(storedApiKey)) {
-    forwardedHeaders.set('x-api-key', storedApiKey);
-  }
+  // Attach configured Immich API key solely in main process for the selected server origin.
+  // Renderer-supplied x-api-key, Authorization, and Cookie headers are never forwarded.
+  forwardedHeaders.set('x-api-key', storedApiKey);
 
   // Request unencoded upstream bytes so Content-Length and Content-Range remain exact.
   forwardedHeaders.set('accept-encoding', 'identity');
@@ -666,6 +1037,8 @@ export async function handleImmichProxyRequest(
       }
 
       const locationHeader = upstream.headers.get('location');
+      void upstream.body?.cancel().catch(() => undefined);
+
       if (!locationHeader || hop === MAX_REDIRECT_HOPS) {
         return Response.json(
           { error: 'Upstream Immich server returned an invalid or excessive redirect.' },
@@ -676,7 +1049,9 @@ export async function handleImmichProxyRequest(
       let nextUrl: URL;
       try {
         nextUrl = new URL(locationHeader, currentUrl);
-        validateImmichServerOrigin(nextUrl.origin);
+        validateImmichServerOrigin(nextUrl.href);
+        const canonicalNextSegments = parseCanonicalPathSegments(nextUrl.pathname);
+        nextUrl.pathname = buildCanonicalPathname(canonicalNextSegments);
       } catch (error) {
         const status = error instanceof ImmichProxyValidationError ? error.statusCode : 403;
         return Response.json(
@@ -711,6 +1086,18 @@ export async function handleImmichProxyRequest(
         for (const headerName of CREDENTIAL_REQUEST_HEADERS) {
           forwardedHeaders.delete(headerName);
         }
+        stripCrossOriginQueryCredentials(currentUrl, nextUrl, storedApiKey);
+      }
+
+      const redirectBasePathname =
+        nextUrl.origin === parsedTarget.targetOrigin ? configuredBasePathname : '/';
+      const redirectSafetyViolation = enforceImmichSafetyPolicy(
+        currentMethod,
+        nextUrl.pathname,
+        redirectBasePathname,
+      );
+      if (redirectSafetyViolation) {
+        return redirectSafetyViolation;
       }
 
       currentUrl = nextUrl;
@@ -769,6 +1156,7 @@ export async function verifyImmichServerConnection(options: {
 }): Promise<VerifiedImmichConnection> {
   const serverUrl = normalizeImmichServerUrl(options.serverUrl);
   const serverOrigin = new URL(serverUrl).origin;
+  const serverBasePathname = new URL(serverUrl).pathname;
   const apiKey = validateImmichApiKey(options.apiKey);
 
   const allowlist = new ImmichServerOriginAllowlist(null, [serverOrigin]);
@@ -777,6 +1165,7 @@ export async function verifyImmichServerConnection(options: {
     allowlist,
     fetchImpl: options.fetchImpl,
     getApiKeyForOrigin: (origin) => (origin === serverOrigin ? apiKey : null),
+    getActiveServerBasePath: (origin) => (origin === serverOrigin ? serverBasePathname : null),
     rendererOrigin: INTERNAL_IMMICH_COMPANION_ORIGIN,
     timeoutMs: options.timeoutMs ?? 15_000,
   };

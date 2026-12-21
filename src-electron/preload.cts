@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('immichNimiHost', {
     ipcRenderer.invoke('immich:connect', payload),
   disconnect: () => ipcRenderer.invoke('immich:disconnect'),
   getConnection: () => ipcRenderer.invoke('immich:get-connection'),
+  getReconnectHint: () => ipcRenderer.invoke('immich:get-reconnect-hint'),
   testConnection: (payload: { serverUrl: string; apiKey: string }) =>
     ipcRenderer.invoke('immich:test-connection', payload),
 });

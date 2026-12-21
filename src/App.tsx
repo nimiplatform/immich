@@ -28,7 +28,7 @@ import {
 } from '@/api/immich-client';
 import { attachPassiveNimiLifecycle } from '@/nimi/runtime';
 import type { SuggestedImmichSearch } from '@/nimi/photo-curator';
-import type { ImmichHostConnectionInfo } from '@/nimi-elements';
+import type { ImmichHostConnectionInfo, ImmichReconnectHint } from '@/nimi-elements';
 import { AddToAlbumModal, CreateAlbumModal } from './components/AlbumModals';
 import { ConnectServerView } from './components/ConnectServerView';
 import { ImmichLogo } from './components/ImmichLogo';
@@ -85,6 +85,8 @@ function groupAssetsByDate(assets: readonly ImmichAsset[]): readonly DateGroup[]
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [connection, setConnection] = useState<ImmichHostConnectionInfo | null>(null);
+  const [reconnectHint, setReconnectHint] = useState<ImmichReconnectHint | null>(null);
+  const [sessionOnlyBannerDismissed, setSessionOnlyBannerDismissed] = useState(false);
   const [switchingServer, setSwitchingServer] = useState(false);
 
   const [section, setSection] = useState<NavSection>('timeline');
@@ -161,12 +163,20 @@ export const App: React.FC = () => {
     let active = true;
     const loadSaved = async () => {
       try {
-        const saved = (await window.immichNimiHost?.getConnection()) ?? null;
+        const host = window.immichNimiHost;
+        const [saved, hint] = await Promise.all([
+          host?.getConnection() ?? Promise.resolve(null),
+          host?.getReconnectHint ? host.getReconnectHint().catch(() => null) : Promise.resolve(null),
+        ]);
         if (active) {
           setConnection(saved);
+          setReconnectHint(saved ? null : hint);
         }
       } catch {
-        if (active) setConnection(null);
+        if (active) {
+          setConnection(null);
+          setReconnectHint(null);
+        }
       } finally {
         if (active) setBooting(false);
       }
@@ -340,9 +350,15 @@ export const App: React.FC = () => {
   const handleDisconnect = async () => {
     await window.immichNimiHost?.disconnect();
     setConnection(null);
+    setReconnectHint(null);
+    setSessionOnlyBannerDismissed(false);
     setSwitchingServer(false);
     setAssets([]);
+    setAssetsTotal(0);
+    setNextPage(null);
+    setAssetsError(null);
     setAlbums([]);
+    setAlbumsError(null);
     setActiveAlbum(null);
     setSelectedIds(new Set());
     setLightboxIndex(null);
@@ -448,13 +464,24 @@ export const App: React.FC = () => {
   if (!connection || switchingServer) {
     return (
       <ConnectServerView
-        initialServerUrl={connection?.serverUrl ?? ''}
+        initialServerUrl={connection?.serverUrl ?? reconnectHint?.serverUrl ?? ''}
+        reconnectHint={!connection ? reconnectHint : null}
         onConnected={(nextConn) => {
           setConnection(nextConn);
+          setReconnectHint(null);
+          setSessionOnlyBannerDismissed(false);
           setSwitchingServer(false);
           setSection('timeline');
+          setAssets([]);
+          setAssetsTotal(0);
+          setNextPage(null);
+          setAssetsError(null);
+          setAlbums([]);
+          setAlbumsError(null);
           setActiveAlbum(null);
           setSelectedIds(new Set());
+          setLightboxIndex(null);
+          setCuratorOpen(false);
         }}
         onCancelSwitch={connection ? () => setSwitchingServer(false) : undefined}
       />
@@ -608,6 +635,33 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {connection.sessionOnly && !sessionOnlyBannerDismissed && (
+          <div
+            role="status"
+            className="shrink-0 px-5 py-2 flex items-center justify-between gap-3 text-xs"
+            style={{
+              backgroundColor: 'var(--im-amber-soft)',
+              color: 'var(--im-amber)',
+              borderBottom: '1px solid color-mix(in srgb, var(--im-amber) 30%, transparent)',
+            }}
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              Session-only connection: OS credential encryption is unavailable, so your Immich API
+              key is held in memory for this session only and was not saved to disk. You will need
+              to reconnect next time you launch Immich.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSessionOnlyBannerDismissed(true)}
+              className="shrink-0 underline cursor-pointer bg-transparent border-0 text-xs"
+              style={{ color: 'var(--im-amber)' }}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Top Toolbar */}
         <header
           className="shrink-0 px-5 py-3 flex flex-wrap items-center justify-between gap-3"

@@ -351,6 +351,7 @@ export class ImmichPhotosCompanion {
         allowlist: this.allowlist,
         fetchImpl: this.fetchImpl,
         getApiKeyForOrigin: (origin) => this.connectionStore.getApiKeyForOrigin(origin),
+        getActiveServerBasePath: (origin) => this.connectionStore.getBasePathnameForOrigin(origin),
         rendererOrigin: INTERNAL_IMMICH_COMPANION_ORIGIN,
         signal,
         timeoutMs: 20_000,

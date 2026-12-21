@@ -14,16 +14,30 @@ import { ImmichLogo } from './ImmichLogo';
 import type {
   ImmichHostConnectionInfo,
   ImmichHostVerifiedInfo,
+  ImmichReconnectHint,
 } from '@/nimi-elements';
 
 interface ConnectServerViewProps {
   readonly initialServerUrl?: string;
+  readonly reconnectHint?: ImmichReconnectHint | null;
   readonly onConnected: (connection: ImmichHostConnectionInfo) => void;
   readonly onCancelSwitch?: () => void;
 }
 
+function formatReconnectNotice(hint: ImmichReconnectHint): string {
+  switch (hint.reason) {
+    case 'legacy-plaintext-purged':
+      return 'A previously stored unencrypted API key was removed for security. Re-enter your Immich API key to reconnect.';
+    case 'encryption-unavailable':
+      return 'Your saved Immich API key could not be decrypted because OS credential encryption is unavailable. Re-enter your API key to connect for this session.';
+    case 'session-only-reconnect':
+      return 'Your previous connection was session-only (API key was not saved to disk). Re-enter your Immich API key to reconnect.';
+  }
+}
+
 export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
   initialServerUrl = '',
+  reconnectHint = null,
   onConnected,
   onCancelSwitch,
 }) => {
@@ -117,6 +131,21 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         </div>
 
         <form onSubmit={handleConnect} className="space-y-4">
+          {reconnectHint && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 p-3 rounded-lg text-xs"
+              style={{
+                backgroundColor: 'var(--im-amber-soft)',
+                color: 'var(--im-amber)',
+                border: '1px solid color-mix(in srgb, var(--im-amber) 35%, transparent)',
+              }}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formatReconnectNotice(reconnectHint)}</span>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="immich-server-url"
@@ -279,9 +308,11 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         >
           <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--im-accent)' }} />
           <p className="m-0 leading-relaxed">
-            Your API key is stored locally inside the desktop host profile and attached strictly by
-            the scoped main-process proxy only for this server origin. This companion does not
-            bundle an Immich server or preload demo photos.
+            Your API key is encrypted with OS <code className="im-mono">safeStorage</code> inside
+            the desktop host profile and attached strictly by the scoped main-process proxy only for
+            this server origin. If OS encryption is unavailable, your API key stays in memory for
+            the current session only and is never written to disk in plaintext. This companion does
+            not bundle an Immich server or preload demo photos.
           </p>
         </div>
       </div>

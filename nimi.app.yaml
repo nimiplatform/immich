@@ -2,7 +2,6 @@ schema_version: 2
 manifest_role: submitted-input
 profile: standalone
 app_id: io.github.nimiplatform.immich
-public_slug: immich
 carriers:
   - native
 surface_tone: auto
@@ -30,7 +29,7 @@ storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:
     - path_pattern: Electron userData within the Nimi host profile (immich-companion/connection.json)
-      purpose: Stores your configured Immich server origin URL, server version, verified user summary, and Immich API key (encrypted with Electron safeStorage when available, or owner-only 0600 file fallback) used solely by the scoped main-process proxy
+      purpose: Stores your configured Immich server origin URL, server version, verified user summary, and Electron safeStorage-encrypted Immich API key (never written in plaintext; if OS encryption is unavailable, the API key stays in memory for the current session only) used solely by the scoped main-process proxy
       expected_size_band: Under 64 KiB
     - path_pattern: Electron userData within the Nimi host profile (immich-companion/proxy-allowlist.json)
       purpose: Machine-local allowlist restricting the main-process Immich proxy strictly to your configured HTTP/HTTPS Immich server origin

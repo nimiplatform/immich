@@ -134,7 +134,8 @@ void app.whenReady().then(async () => {
     allowlist,
     electronSafeStorageCipher,
   );
-  await connectionStore.load();
+  const loadedConnection = await connectionStore.load();
+  await allowlist.syncOrigins(loadedConnection ? [loadedConnection.serverOrigin] : []);
 
   registerNimiElectronAppBridge({
     allowedRendererUrls,
@@ -185,6 +186,11 @@ void app.whenReady().then(async () => {
       ...pub,
       proxyBaseUrl: encodeImmichProxyBaseUrl(pub.serverUrl, renderer.origin),
     };
+  });
+
+  ipcMain.handle('immich:get-reconnect-hint', async (event) => {
+    assertAllowedIpcSender(event);
+    return connectionStore?.getReconnectHint() ?? null;
   });
 
   ipcMain.handle(
@@ -245,6 +251,8 @@ void app.whenReady().then(async () => {
       return handleImmichProxyRequest(request, {
         allowlist,
         getApiKeyForOrigin: (origin) => connectionStore?.getApiKeyForOrigin(origin) ?? null,
+        getActiveServerBasePath: (origin) =>
+          connectionStore?.getBasePathnameForOrigin(origin) ?? null,
         rendererOrigin: renderer.origin,
       });
     }
@@ -274,6 +282,9 @@ void app.whenReady().then(async () => {
     try {
       requestedPath = decodeURIComponent(url.pathname);
     } catch {
+      return new Response(null, { status: 400 });
+    }
+    if (requestedPath.includes('\0')) {
       return new Response(null, { status: 400 });
     }
     const resolvedFile = path.resolve(baseDir, `.${requestedPath}`);

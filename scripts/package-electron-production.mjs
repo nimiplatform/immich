@@ -113,6 +113,7 @@ try {
       'electron',
       'original-fs',
       'sharp',
+      'wlipsync',
       '@nimiplatform/kit-protected-local-win32-x64',
       '@nimiplatform/kit-protected-local-darwin-arm64',
     ],
