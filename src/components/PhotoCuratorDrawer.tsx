@@ -26,6 +26,8 @@ interface PhotoCuratorDrawerProps {
   readonly assets: readonly ImmichAsset[];
   readonly albums: readonly ImmichAlbum[];
   readonly activeAlbumName: string | null;
+  readonly resetNonce?: number;
+  readonly sessionEpochRef?: React.RefObject<number>;
   readonly onApplySuggestedSearch: (suggestion: SuggestedImmichSearch) => void;
 }
 
@@ -45,6 +47,8 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
   assets,
   albums,
   activeAlbumName,
+  resetNonce = 0,
+  sessionEpochRef,
   onApplySuggestedSearch,
 }) => {
   const [mode, setMode] = useState<CuratorMode>('story');
@@ -55,10 +59,17 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
   const [suggestedSearch, setSuggestedSearch] = useState<SuggestedImmichSearch | null>(null);
   const [copied, setCopied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
   const outputRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      requestEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setRunning(false);
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -70,8 +81,22 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
   }, [open, onClose]);
 
   useEffect(() => {
+    if (resetNonce === 0) return;
+    requestEpochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setOutput('');
+    setError(null);
+    setSuggestedSearch(null);
+    setCopied(false);
+  }, [resetNonce]);
+
+  useEffect(() => {
     return () => {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
@@ -86,7 +111,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
   }
 
   const handleGenerate = async () => {
-    if (running) return;
+    if (running || abortRef.current) return;
     setError(null);
     setOutput('');
     setSuggestedSearch(null);
@@ -94,6 +119,12 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const capturedSessionEpoch = sessionEpochRef?.current ?? 0;
+    const capturedRequestEpoch = ++requestEpochRef.current;
+    const isStale = () =>
+      abortRef.current !== controller
+      || requestEpochRef.current !== capturedRequestEpoch
+      || (sessionEpochRef !== undefined && sessionEpochRef.current !== capturedSessionEpoch);
     setRunning(true);
 
     try {
@@ -105,9 +136,15 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
         userPrompt: prompt,
         signal: controller.signal,
         onDelta: (_delta, accumulated) => {
-          setOutput(accumulated);
+          if (!isStale()) {
+            setOutput(accumulated);
+          }
         },
       });
+
+      if (isStale()) {
+        return;
+      }
 
       if (outcome.status === 'completed') {
         setOutput(outcome.text);
@@ -120,11 +157,16 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
         }
       }
       // On 'connection-required', <nimi-shell> displays contextual Nimi Center guidance.
+    } catch (cause) {
+      if (isStale()) {
+        return;
+      }
+      setError(cause instanceof Error ? cause.message : 'Photo Curator request failed.');
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setRunning(false);
       }
-      setRunning(false);
     }
   };
 

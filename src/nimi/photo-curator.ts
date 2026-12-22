@@ -409,7 +409,7 @@ export async function runPhotoCurator(options: {
       }
     }
 
-    if (cancelled) {
+    if (cancelled || scope.signal.aborted || options.signal?.aborted) {
       return { status: 'cancelled', partialText: accumulated };
     }
 

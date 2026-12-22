@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -123,6 +123,8 @@ export const App: React.FC = () => {
   const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
   const [addToAlbumIds, setAddToAlbumIds] = useState<readonly string[]>([]);
   const [curatorOpen, setCuratorOpen] = useState(false);
+  const [nimiSessionResetNonce, setNimiSessionResetNonce] = useState(0);
+  const nimiSessionEpochRef = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const client = useMemo(
@@ -140,9 +142,14 @@ export const App: React.FC = () => {
     }
   }, [theme]);
 
-  // Passive Nimi lifecycle listener (never prompts on startup)
+  // Passive Nimi lifecycle listener (never prompts on startup, clears only Nimi AI state on sign-out/revoke/switch)
   useEffect(() => {
-    return attachPassiveNimiLifecycle();
+    return attachPassiveNimiLifecycle({
+      onAccountSessionCleared: () => {
+        nimiSessionEpochRef.current += 1;
+        setNimiSessionResetNonce((prev) => prev + 1);
+      },
+    });
   }, []);
 
   // Global Alt+I shortcut for Photo Curator drawer
@@ -1280,6 +1287,8 @@ export const App: React.FC = () => {
         }
         albums={albums}
         activeAlbumName={activeAlbum?.albumName ?? null}
+        resetNonce={nimiSessionResetNonce}
+        sessionEpochRef={nimiSessionEpochRef}
         onApplySuggestedSearch={handleApplySuggestedSearch}
       />
 

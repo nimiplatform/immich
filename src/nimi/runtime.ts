@@ -71,27 +71,59 @@ export function attachPassiveNimiLifecycle(
 ): () => void {
   let disposed = false;
   let boundShell: NimiShellElement | null = null;
+  let lastViewKey: string | null = null;
 
   const onScopeChange = (event: Event) => {
     const detail = (
       event as CustomEvent<{
-        scope?: unknown | null;
+        scope?: { readonly viewKey?: string | null } | null;
+        viewKey?: string | null;
         retained?: boolean;
         reason?: string;
       }>
     ).detail;
 
-    if (!detail || detail.scope === null || detail.scope === undefined) {
+    const nextScope = detail?.scope ?? null;
+    const nextViewKey = detail?.viewKey ?? boundShell?.snapshot?.view?.viewKey ?? null;
+    const previousViewKey = lastViewKey;
+
+    if (!detail || nextScope === null) {
       abortAllActiveNimiOperations();
       callbacks.onAbortInFlightWork?.();
+      const viewKeyChanged =
+        previousViewKey !== null && nextViewKey !== null && nextViewKey !== previousViewKey;
       if (
-        detail?.retained === false &&
-        (detail.reason === 'signed-out' || detail.reason === 'revoked')
+        viewKeyChanged
+        || (detail?.retained !== true
+          && (detail?.reason === 'signed-out'
+            || detail?.reason === 'revoked'
+            || detail?.reason === 'session-changed'))
       ) {
+        lastViewKey = detail?.retained === true ? nextViewKey : null;
         callbacks.onAccountSessionCleared?.();
       } else {
+        if (detail?.retained === false) {
+          lastViewKey = null;
+        } else if (lastViewKey === null && nextViewKey !== null) {
+          lastViewKey = nextViewKey;
+        }
         callbacks.onTransientDisconnect?.();
       }
+      return;
+    }
+
+    const switchedSession =
+      detail.reason === 'session-changed'
+      || (previousViewKey !== null && nextViewKey !== null && nextViewKey !== previousViewKey);
+
+    if (nextViewKey !== null) {
+      lastViewKey = nextViewKey;
+    }
+
+    if (switchedSession) {
+      abortAllActiveNimiOperations();
+      callbacks.onAbortInFlightWork?.();
+      callbacks.onAccountSessionCleared?.();
     }
   };
 
@@ -102,11 +134,13 @@ export function attachPassiveNimiLifecycle(
     abortAllActiveNimiOperations();
     callbacks.onAbortInFlightWork?.();
     if (detail?.retained === false && detail?.manual === true) {
+      lastViewKey = null;
       callbacks.onAccountSessionCleared?.();
     }
   };
 
   const onRevoked = () => {
+    lastViewKey = null;
     abortAllActiveNimiOperations();
     callbacks.onAbortInFlightWork?.();
     callbacks.onAccountSessionCleared?.();
@@ -118,6 +152,8 @@ export function attachPassiveNimiLifecycle(
     shell.addEventListener('nimi:scope-change', onScopeChange);
     shell.addEventListener('nimi:disconnected', onDisconnected);
     shell.addEventListener('nimi:revoked', onRevoked);
+    if (shell.snapshot?.revoked) onRevoked();
+    else lastViewKey = shell.snapshot?.view?.viewKey ?? null;
   };
 
   const immediate = callbacks.shell ?? getNimiShell();
