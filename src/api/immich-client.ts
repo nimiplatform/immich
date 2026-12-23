@@ -57,6 +57,7 @@ export interface ImmichAlbum {
   readonly assetCount: number;
   readonly shared: boolean;
   readonly ownerId?: string;
+  readonly order?: 'asc' | 'desc' | string;
   readonly startDate?: string | null;
   readonly endDate?: string | null;
   readonly assets?: readonly ImmichAsset[];
@@ -74,6 +75,7 @@ export interface ImmichSearchResponse {
 }
 
 export interface ImmichMetadataSearchFilter {
+  readonly albumIds?: readonly string[];
   readonly page?: number;
   readonly size?: number;
   readonly withExif?: boolean;
@@ -202,6 +204,32 @@ async function parseErrorMessage(response: Response): Promise<string> {
   }
 }
 
+function normalizeSearchResponse(raw: Partial<ImmichSearchResponse> | null | undefined): ImmichSearchResponse {
+  const page = raw?.assets;
+  const items = Array.isArray(page?.items) ? page.items : [];
+  const count =
+    typeof page?.count === 'number' && Number.isFinite(page.count)
+      ? page.count
+      : items.length;
+  const total =
+    typeof page?.total === 'number' && Number.isFinite(page.total)
+      ? page.total
+      : count;
+  const nextPage =
+    typeof page?.nextPage === 'string' && page.nextPage.trim()
+      ? page.nextPage.trim()
+      : null;
+
+  return {
+    assets: {
+      total,
+      count,
+      items,
+      nextPage,
+    },
+  };
+}
+
 export function createImmichClient(
   rawProxyBaseUrl: string,
   fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
@@ -240,6 +268,39 @@ export function createImmichClient(
     return (await response.json()) as T;
   };
 
+  const searchMetadataInternal = async (
+    filter: ImmichMetadataSearchFilter = {},
+    signal?: AbortSignal,
+  ): Promise<ImmichSearchResponse> => {
+    const cleanAlbumIds = Array.isArray(filter.albumIds)
+      ? filter.albumIds.map((id) => id.trim()).filter(Boolean)
+      : [];
+    const payload = stripUndefined({
+      ...(cleanAlbumIds.length > 0 ? { albumIds: cleanAlbumIds } : {}),
+      page: filter.page ?? 1,
+      size: filter.size ?? 60,
+      withExif: filter.withExif ?? true,
+      order: filter.order ?? 'desc',
+      type: filter.type,
+      isFavorite: filter.isFavorite,
+      city: filter.city?.trim(),
+      state: filter.state?.trim(),
+      country: filter.country?.trim(),
+      make: filter.make?.trim(),
+      model: filter.model?.trim(),
+      lensModel: filter.lensModel?.trim(),
+      originalFileName: filter.originalFileName?.trim(),
+      takenAfter: filter.takenAfter?.trim(),
+      takenBefore: filter.takenBefore?.trim(),
+    });
+    const raw = await requestJson<Partial<ImmichSearchResponse>>('/api/search/metadata', {
+      method: 'POST',
+      body: payload,
+      signal,
+    });
+    return normalizeSearchResponse(raw);
+  };
+
   return {
     proxyBaseUrl,
 
@@ -269,9 +330,53 @@ export function createImmichClient(
       });
     },
 
-    getAlbum(albumId, signal) {
+    async getAlbum(albumId, signal) {
       const encoded = assertValidResourceId(albumId, 'album');
-      return requestJson<ImmichAlbum>(`/api/albums/${encoded}`, { signal });
+      const album = await requestJson<ImmichAlbum>(`/api/albums/${encoded}`, { signal });
+      if (Array.isArray(album.assets)) {
+        return album;
+      }
+      if (!album.assetCount || album.assetCount <= 0) {
+        return { ...album, assets: [] };
+      }
+
+      // Immich v4+ omits inline `assets` from GET /api/albums/{id} and serves album
+      // members through POST /api/search/metadata filtered by `albumIds`.
+      const pageSize = 200;
+      const maxPages = 10;
+      const collected: ImmichAsset[] = [];
+      const seen = new Set<string>();
+      const order: 'asc' | 'desc' = album.order === 'asc' ? 'asc' : 'desc';
+      let page = 1;
+
+      for (let iter = 0; iter < maxPages; iter += 1) {
+        const res = await searchMetadataInternal(
+          {
+            albumIds: [album.id],
+            page,
+            size: pageSize,
+            withExif: true,
+            order,
+          },
+          signal,
+        );
+        for (const item of res.assets.items) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            collected.push(item);
+          }
+        }
+        const nextPageNum = res.assets.nextPage ? Number(res.assets.nextPage) : NaN;
+        if (!Number.isInteger(nextPageNum) || nextPageNum <= page) {
+          break;
+        }
+        page = nextPageNum;
+      }
+
+      return {
+        ...album,
+        assets: collected,
+      };
     },
 
     createAlbum(input, signal) {
@@ -306,31 +411,10 @@ export function createImmichClient(
     },
 
     searchMetadata(filter = {}, signal) {
-      const payload = stripUndefined({
-        page: filter.page ?? 1,
-        size: filter.size ?? 60,
-        withExif: filter.withExif ?? true,
-        order: filter.order ?? 'desc',
-        type: filter.type,
-        isFavorite: filter.isFavorite,
-        city: filter.city?.trim(),
-        state: filter.state?.trim(),
-        country: filter.country?.trim(),
-        make: filter.make?.trim(),
-        model: filter.model?.trim(),
-        lensModel: filter.lensModel?.trim(),
-        originalFileName: filter.originalFileName?.trim(),
-        takenAfter: filter.takenAfter?.trim(),
-        takenBefore: filter.takenBefore?.trim(),
-      });
-      return requestJson<ImmichSearchResponse>('/api/search/metadata', {
-        method: 'POST',
-        body: payload,
-        signal,
-      });
+      return searchMetadataInternal(filter, signal);
     },
 
-    searchSmart(filter, signal) {
+    async searchSmart(filter, signal) {
       const query = filter.query.trim();
       if (!query) {
         throw new ImmichApiError('Smart search query cannot be empty.', 400);
@@ -349,11 +433,12 @@ export function createImmichClient(
         takenAfter: filter.takenAfter?.trim(),
         takenBefore: filter.takenBefore?.trim(),
       });
-      return requestJson<ImmichSearchResponse>('/api/search/smart', {
+      const raw = await requestJson<Partial<ImmichSearchResponse>>('/api/search/smart', {
         method: 'POST',
         body: payload,
         signal,
       });
+      return normalizeSearchResponse(raw);
     },
 
     getAsset(assetId, signal) {

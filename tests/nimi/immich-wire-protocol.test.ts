@@ -208,4 +208,110 @@ describe('Immich official REST wire protocol through scoped main-process proxy',
     expect(authedCalls.length).toBeGreaterThan(8);
     expect(authedCalls.every((entry) => entry.apiKeyHeader === server.apiKey)).toBe(true);
   });
+
+  it('hydrates Immich v4 albums lacking inline assets via paginated POST /api/search/metadata (albumIds) and normalizes missing assets.total', async () => {
+    const searchBodies: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+
+      if (req.method === 'GET' && url.pathname === '/proxy/api/albums/album-v4-multi') {
+        // Immich v4 AlbumResponseDto omits `assets` and reports `assetCount` + `order`.
+        return Response.json({
+          id: 'album-v4-multi',
+          albumName: 'Immich v4 Album',
+          description: 'Omitted inline assets',
+          albumThumbnailAssetId: 'a1',
+          createdAt: '2026-12-23T00:00:00.000Z',
+          updatedAt: '2026-12-23T00:00:00.000Z',
+          assetCount: 2,
+          shared: false,
+          order: 'asc',
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/proxy/api/albums/album-v4-empty') {
+        return Response.json({
+          id: 'album-v4-empty',
+          albumName: 'Empty v4 Album',
+          description: '',
+          albumThumbnailAssetId: null,
+          createdAt: '2026-12-23T00:00:00.000Z',
+          updatedAt: '2026-12-23T00:00:00.000Z',
+          assetCount: 0,
+          shared: false,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/proxy/api/search/metadata') {
+        const body = (await req.json()) as Record<string, unknown>;
+        searchBodies.push(body);
+        const page = Number(body.page ?? 1);
+        if (page === 1) {
+          // Immich v4 omits `assets.total` and returns `count`, `items`, `nextPage`.
+          return Response.json({
+            assets: {
+              count: 1,
+              items: [
+                {
+                  id: 'a1',
+                  type: 'IMAGE',
+                  originalFileName: 'photo-1.png',
+                  fileCreatedAt: '2026-12-23T00:00:00.000Z',
+                  isFavorite: false,
+                },
+              ],
+              nextPage: '2',
+            },
+          });
+        }
+        return Response.json({
+          assets: {
+            count: 1,
+            items: [
+              {
+                id: 'a2',
+                type: 'IMAGE',
+                originalFileName: 'photo-2.png',
+                fileCreatedAt: '2026-12-23T01:00:00.000Z',
+                isFavorite: true,
+              },
+            ],
+            nextPage: null,
+          },
+        });
+      }
+
+      return Response.json({ message: 'Not found' }, { status: 404 });
+    };
+
+    const client = createImmichClient('https://immich.invalid/proxy', mockFetch);
+
+    const v4Album = await client.getAlbum('album-v4-multi');
+    expect(v4Album.assets?.map((a) => a.id)).toEqual(['a1', 'a2']);
+    expect(searchBodies).toHaveLength(2);
+    expect(searchBodies[0]).toMatchObject({
+      albumIds: ['album-v4-multi'],
+      page: 1,
+      order: 'asc',
+      withExif: true,
+    });
+    expect(searchBodies[1]).toMatchObject({
+      albumIds: ['album-v4-multi'],
+      page: 2,
+      order: 'asc',
+      withExif: true,
+    });
+
+    // Empty v4 album must resolve assets to [] without unnecessary search request.
+    const emptyAlbum = await client.getAlbum('album-v4-empty');
+    expect(emptyAlbum.assets).toEqual([]);
+    expect(searchBodies).toHaveLength(2);
+
+    // Search metadata normalizes missing `assets.total` from `assets.count`.
+    const searchRes = await client.searchMetadata({ page: 1, size: 10 });
+    expect(searchRes.assets.total).toBe(1);
+    expect(searchRes.assets.count).toBe(1);
+    expect(searchRes.assets.nextPage).toBe('2');
+  });
 });
