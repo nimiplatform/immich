@@ -45,6 +45,6 @@ Both operations fail closed when no Immich server is connected or when invalid a
 
 ## Help & Upstream Project
 
-- Immich Nimi companion issues & support: https://github.com/nimiplatform/immich/issues
+- Immich Nimi companion issues & support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream Immich project (AGPL-3.0 License): https://github.com/immich-app/immich
 - Immich official documentation: https://immich.app/docs

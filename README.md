@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [immich-app/immich](https://github.com/immich-app/immich)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Immich — Real Native Desktop Companion for Nimi
 
 Native Electron companion (`carriers: [native]`, `app_id: io.github.nimiplatform.immich`, dev renderer port `4533`) connecting directly to a user's own self-hosted [Immich](https://github.com/immich-app/immich) server via the official Immich REST API (`x-api-key`).
