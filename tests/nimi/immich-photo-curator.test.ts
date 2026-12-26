@@ -62,7 +62,79 @@ const REAL_IMMICH_ALBUMS: readonly ImmichAlbum[] = [
   },
 ];
 
-describe('Immich AI Photo Curator (curator slot, local_only grounded metadata)', () => {
+const localAIConfig = {
+  get: async () => ({
+    revision: '43',
+    effectiveSelections: [
+      { capabilityContract: 'text.generate', state: 'ready', resource: { oneofKind: 'local' } },
+    ],
+  }),
+};
+
+describe('Immich AI Photo Curator (curator slot, GPS-stripped metadata)', () => {
+  it('confirms each cloud request and binds it to the reviewed model revision', async () => {
+    const cloud = {
+      oneofKind: 'cloud',
+      cloud: {
+        connector: { provider: 'Example AI', label: 'Personal' },
+        target: { target: { modelId: 'text-42' } },
+      },
+    };
+    const selection = (resource: unknown, revision = '41', state = 'ready') => ({
+      revision, effectiveSelections: [{ capabilityContract: 'text.generate', state, resource }],
+    });
+    const controller = new AbortController();
+    const get = vi.fn(async () => selection(cloud));
+    const streamTurn = vi.fn().mockRejectedValue(new Error('AI_CONFIG_REVISION_CONFLICT'));
+    const requireRuntimeFn = async () => ({
+      ok: true,
+      scope: { signal: controller.signal, client: { aiConfig: { get }, ai: { text: { streamTurn } } } },
+    }) as never;
+    const run = () => runPhotoCurator({
+      mode: 'story', assets: REAL_IMMICH_ASSETS, albums: REAL_IMMICH_ALBUMS, requireRuntimeFn,
+    });
+    const confirm = vi.fn();
+    vi.stubGlobal('window', { confirm });
+    try {
+      confirm.mockReturnValueOnce(false).mockReturnValue(true);
+      expect((await run()).status).toBe('cancelled');
+      expect(get).toHaveBeenCalledWith({ slotId: 'curator' });
+      expect(streamTurn).not.toHaveBeenCalled();
+      const notice = confirm.mock.calls[0][0];
+      expect(notice).toContain('Example AI');
+      expect(notice).toContain('Personal');
+      expect(notice).toContain('text-42');
+      expect(notice).toContain('filenames');
+
+      expect(await run()).toMatchObject({ status: 'failed', message: 'AI_CONFIG_REVISION_CONFLICT' });
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(streamTurn).toHaveBeenCalledTimes(1);
+      const [turn] = streamTurn.mock.calls[0];
+      expect(turn.selection).toEqual({ slotId: 'curator', expectedRevision: '41' });
+      expect(turn.routePolicy).toBeUndefined();
+      expect(JSON.stringify(turn.messages)).not.toContain('35.01164');
+
+      get.mockResolvedValueOnce(selection(cloud, '42', 'blocked'));
+      expect((await run()).status).toBe('failed');
+      get.mockResolvedValueOnce(selection(cloud, ''));
+      expect((await run()).status).toBe('failed');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(streamTurn).toHaveBeenCalledTimes(1);
+
+      confirm.mockClear();
+      streamTurn.mockClear();
+      get.mockImplementationOnce(async () => {
+        controller.abort();
+        return selection(cloud);
+      });
+      expect((await run()).status).toBe('cancelled');
+      expect(confirm).not.toHaveBeenCalled();
+      expect(streamTurn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('builds grounded prompts from real Immich EXIF/location/album metadata while stripping exact GPS coordinates', () => {
     const context = buildPrivacySafeCuratorContext({
       assets: REAL_IMMICH_ASSETS,
@@ -112,6 +184,7 @@ describe('Immich AI Photo Curator (curator slot, local_only grounded metadata)',
         scope: {
           signal: scopeController.signal,
           client: {
+            aiConfig: localAIConfig,
             ai: {
               text: {
                 async streamTurn(input: NimiLocalAppTextTurnInput) {
@@ -145,7 +218,8 @@ describe('Immich AI Photo Curator (curator slot, local_only grounded metadata)',
     });
 
     expect(capturedSlotId).toBe(PHOTO_CURATOR_SLOT_ID);
-    expect(capturedTurnInput?.selection).toEqual({ slotId: 'curator' });
+    expect(capturedTurnInput?.selection).toEqual({ slotId: 'curator', expectedRevision: '43' });
+    expect(capturedTurnInput?.routePolicy).toBe('local-only');
     expect(streamedChunks.length).toBe(mockStreamOutput.length);
     expect(outcome.status).toBe('completed');
     if (outcome.status === 'completed') {
@@ -285,6 +359,7 @@ describe('Immich AI Photo Curator (curator slot, local_only grounded metadata)',
           scope: {
             signal: scopeController.signal,
             client: {
+              aiConfig: localAIConfig,
               ai: {
                 text: {
                   streamTurn: async () => {

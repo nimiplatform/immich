@@ -135,6 +135,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
         activeAlbumName,
         userPrompt: prompt,
         signal: controller.signal,
+        isStale,
         onDelta: (_delta, accumulated) => {
           if (!isStale()) {
             setOutput(accumulated);
@@ -208,7 +209,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
             <div>
               <h2 className="text-base font-semibold m-0">Photo Curator</h2>
               <p className="text-xs m-0" style={{ color: 'var(--im-text-subtle)' }}>
-                On-device AI grounded in your Immich metadata · Alt+I
+                Choose a local or cloud model in Nimi Center · Alt+I
               </p>
             </div>
           </div>
@@ -235,8 +236,8 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
           <span>
             Grounded on <strong>{Math.min(assets.length, 24)}</strong> loaded photo
             {assets.length === 1 ? '' : 's'}
-            {activeAlbumName ? ` in “${activeAlbumName}”` : ''} · <strong>{albums.length}</strong>{' '}
-            album{albums.length === 1 ? '' : 's'} · Exact GPS stripped · Strictly local model
+            {activeAlbumName ? ` in “${activeAlbumName}”` : ''} · <strong>{Math.min(albums.length, 12)}</strong>{' '}
+            album{albums.length === 1 ? '' : 's'} · GPS fields and images excluded. Cloud requests ask for confirmation each time.
           </span>
         </div>
 
@@ -293,7 +294,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
               style={{ backgroundColor: 'var(--im-accent)' }}
             >
               <Sparkles className="w-4 h-4" />
-              Curate on Device
+              Generate
             </button>
           ) : (
             <button
@@ -331,7 +332,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
             {running ? (
               <span className="inline-flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Generating locally…
+                Generating…
               </span>
             ) : (
               'Curator Output (AI-generated text)'
@@ -369,7 +370,7 @@ export const PhotoCuratorDrawer: React.FC<PhotoCuratorDrawerProps> = ({
           {output ||
             (assets.length === 0 && albums.length === 0
               ? 'Load photos or albums from your connected Immich server first, then run Photo Curator.'
-              : 'Click "Curate on Device" to generate a grounded album story, captions/journal draft, or Immich search filter suggestion.')}
+              : 'Click "Generate" to generate a grounded album story, captions/journal draft, or Immich search filter suggestion.')}
         </div>
 
         {suggestedSearch && !running && (

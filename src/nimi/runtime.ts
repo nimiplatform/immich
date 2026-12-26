@@ -64,7 +64,7 @@ export interface PassiveNimiLifecycleCallbacks {
  * - NEVER invokes `requireNimiRuntime` on startup.
  * - Retains the connected Immich server session, browsed photos, albums, and search
  *   filters across `nimi:scope-change({ scope: null, retained: true })` (transient disconnect),
- *   only aborting in-flight on-device Photo Curator turns.
+ *   only aborting in-flight Photo Curator turns.
  */
 export function attachPassiveNimiLifecycle(
   callbacks: PassiveNimiLifecycleCallbacks = {},

@@ -9,10 +9,10 @@ access_mode: guest-preview
 locales:
   en:
     display_name: Immich
-    summary: Real Immich Photo Library Companion for Desktop connecting directly to your self-hosted Immich server via the official REST API, with scoped proxying, metadata/smart search, album management, EXIF lightbox, and on-device Photo Curator.
+    summary: Browse your self-hosted Immich library, inspect EXIF details, search and manage albums. Photo Curator supports local models and asks before each cloud request.
   zh:
     display_name: Immich 相册伴侣
-    summary: 原生桌面版 Immich 照片库伴侣，通过官方 REST API 直连您自建的 Immich 服务器，支持受控主进程代理、元数据与智能搜索、相册管理、EXIF 预览以及严格端侧 AI 照片策展。
+    summary: 连接自建 Immich 照片库，查看 EXIF、搜索照片和管理相册。照片策展可使用本地或云端模型，每次发送至云端前需确认。
 app_access:
   - runtime.consume
   - integration.provide
@@ -20,11 +20,9 @@ ai_slots:
   - slot_id: curator
     capability_contract: text.generate
     label: Photo Curator
-    description: Strictly on-device curator crafting album stories, captions, journal drafts, and search filters grounded in real Immich EXIF and album metadata (GPS stripped).
+    description: Create stories, captions and search filters from photo and album metadata. Images and GPS fields are excluded. Cloud requests require confirmation.
     required: true
-    local_only: true
-    allowed_routes:
-      - local
+    allowed_routes: [local, cloud]
 storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:

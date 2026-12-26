@@ -216,7 +216,7 @@ export function buildPhotoCuratorMessages(options: {
   };
 
   const systemText = [
-    'You are Immich On-Device Photo Curator running strictly locally (exact GPS coordinates stripped).',
+    'You are Immich Photo Curator (exact GPS coordinates stripped).',
     'Ground every statement strictly in the real Immich server metadata supplied below.',
     modeInstructions[options.mode],
   ].join('\n');
@@ -316,6 +316,7 @@ export async function runPhotoCurator(options: {
   readonly activeAlbumName?: string | null;
   readonly userPrompt?: string;
   readonly signal?: AbortSignal;
+  readonly isStale?: () => boolean;
   readonly onDelta?: (delta: string, accumulated: string) => void;
   readonly requireRuntimeFn?: RequireRuntimeFn;
 }): Promise<PhotoCuratorOutcome> {
@@ -342,7 +343,7 @@ export async function runPhotoCurator(options: {
   }
 
   const { scope } = runtime;
-  if (scope.signal.aborted || options.signal?.aborted) {
+  if (scope.signal.aborted || options.signal?.aborted || options.isStale?.()) {
     return { status: 'cancelled', partialText: '' };
   }
 
@@ -359,9 +360,37 @@ export async function runPhotoCurator(options: {
   scope.signal.addEventListener('abort', triggerCancel, { once: true });
 
   let accumulated = '';
+  const isCancelled = () =>
+    cancelled || options.isStale?.() || options.signal?.aborted || scope.signal.aborted;
+
   try {
+    const { revision, effectiveSelections } = await scope.client.aiConfig.get({ slotId: PHOTO_CURATOR_SLOT_ID });
+    if (isCancelled()) return { status: 'cancelled', partialText: '' };
+
+    const resource = effectiveSelections.find(
+      (item) => item.capabilityContract === 'text.generate' && item.state === 'ready',
+    )?.resource;
+    if (!revision.trim() || !resource) {
+      throw new Error('Choose a ready text model in Nimi Center and try again.');
+    }
+
+    if (resource.oneofKind === 'cloud') {
+      const { connector, target } = resource.cloud;
+      const { provider, label } = connector;
+      const destination = `Cloud model: ${provider} (${label}) · ${target.target.modelId}`;
+      const approved = window.confirm(
+        `${destination}\n\n` +
+        `Send your request and metadata? Photos: ${context.assets.length}. Albums: ${context.albums.length}.\n` +
+        'This includes filenames, dates, city and country, camera settings, favorites, descriptions and album names. Images and GPS fields are excluded.',
+      );
+      if (!approved || isCancelled()) return { status: 'cancelled', partialText: '' };
+    } else if (resource.oneofKind !== 'local') {
+      throw new Error('Choose a supported model in Nimi Center.');
+    }
+
     const turnInput: NimiLocalAppTextTurnInput = {
-      selection: { slotId: PHOTO_CURATOR_SLOT_ID },
+      selection: { slotId: PHOTO_CURATOR_SLOT_ID, expectedRevision: revision },
+      ...(resource.oneofKind === 'local' ? { routePolicy: 'local-only' } : {}),
       messages: [...messages],
       maxTokens: CURATOR_MAX_TOKENS,
       temperature: 0.35,
@@ -370,13 +399,13 @@ export async function runPhotoCurator(options: {
     const stream = await scope.client.ai.text.streamTurn(turnInput);
     cancelStreamFn = () => stream.cancel();
 
-    if (cancelled || scope.signal.aborted || options.signal?.aborted) {
+    if (isCancelled()) {
       await stream.cancel().catch(() => undefined);
       return { status: 'cancelled', partialText: accumulated };
     }
 
     for await (const event of stream as AsyncIterable<NimiLocalAppTextTurnEvent>) {
-      if (cancelled || scope.signal.aborted || options.signal?.aborted) {
+      if (isCancelled()) {
         await stream.cancel().catch(() => undefined);
         return { status: 'cancelled', partialText: accumulated };
       }
@@ -396,7 +425,7 @@ export async function runPhotoCurator(options: {
         if (!trimmed) {
           return {
             status: 'failed',
-            message: 'On-device model returned an empty response. Verify a local model is loaded and try again.',
+            message: 'The model returned an empty response. Check your selection in Nimi Center.',
             partialText: '',
           };
         }
@@ -409,7 +438,7 @@ export async function runPhotoCurator(options: {
       }
     }
 
-    if (cancelled || scope.signal.aborted || options.signal?.aborted) {
+    if (isCancelled()) {
       return { status: 'cancelled', partialText: accumulated };
     }
 
@@ -417,7 +446,7 @@ export async function runPhotoCurator(options: {
     if (!trimmed) {
       return {
         status: 'failed',
-        message: 'On-device model finished without returning text.',
+        message: 'The model finished without returning text.',
         partialText: '',
       };
     }
@@ -429,7 +458,7 @@ export async function runPhotoCurator(options: {
       suggestedSearch: parseSuggestedSearchFromCuratorOutput(trimmed),
     };
   } catch (cause) {
-    if (cancelled || scope.signal.aborted || options.signal?.aborted) {
+    if (isCancelled()) {
       return { status: 'cancelled', partialText: accumulated };
     }
     return {

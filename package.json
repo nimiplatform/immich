@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
-  "description": "Immich Companion — native Nimi Desktop client connecting directly to your self-hosted Immich photo library server over the official Immich REST API with scoped main-process proxying, timeline & metadata/smart search, album management, EXIF lightbox inspection, on-device AI Photo Curator, and live cross-app photo library integration.",
+  "description": "Immich Companion — native Nimi Desktop client connecting directly to your self-hosted Immich photo library server over the official Immich REST API with scoped main-process proxying, timeline & metadata/smart search, album management, EXIF lightbox inspection, AI Photo Curator with local and confirmed cloud inference, and live cross-app photo library integration.",
   "author": "Alex Tran and Immich contributors; Nimi adaptation contributors",
   "homepage": "https://github.com/nimiplatform/immich",
   "packageManager": "pnpm@10.34.9",

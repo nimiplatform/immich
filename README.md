@@ -26,7 +26,7 @@ Native Electron companion (`carriers: [native]`, `app_id: io.github.nimiplatform
 - **Companion UI (`src/`)**:
   - **Connect to Your Immich Server** setup screen (Server URL + API Key + live Test Connection against `/api/server/ping`, `/api/server/version`, `/api/users/me`).
   - Timeline, Metadata Search (`POST /api/search/metadata`), Smart Search (`POST /api/search/smart`), Albums browser (`GET /api/albums`, `GET /api/albums/{id}`), real album creation & write-back (`POST /api/albums`, `PUT /api/albums/{id}/assets`), and EXIF Lightbox (`GET /api/assets/{id}`, `/thumbnail`, `/original`).
-  - On-demand **Photo Curator** drawer (`Alt+I`) wired to strictly local-only `curator` (`text.generate`, `local_only: true`, `allowed_routes: [local]`) with pre-prompt GPS stripping.
+  - On-demand **Photo Curator** drawer (`Alt+I`) uses the `curator` slot (`text.generate`, `allowed_routes: [local, cloud]`). It strips GPS fields locally and requests confirmation before each cloud turn.
 
 ## Development & Verification
 
